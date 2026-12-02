@@ -115,13 +115,14 @@ class Planner:
                                 tol_angle=self.cfg.ik_tol_angle)
         return self.kin.ik(pos, pitch, roll, q, tol_pos=self.cfg.ik_tol_pos, tol_angle=self.cfg.ik_tol_angle)
 
-    def feasible_pitch(self, pos, pitch, roll, q):
+    def feasible_pitch(self, pos, pitch, roll, q, modes=(True, False)):
         """Steepest pitch at or after `pitch` (tilting toward horizontal) that has an IK solution, 1 deg resolution.
-        Coarse 5 deg steps tracked from q first (fast), then refined; reseeded IK only if tracking finds nothing."""
+        Coarse 5 deg steps tracked from q first (fast), then refined; reseeded IK only if tracking finds nothing.
+        `modes` limits this to tracking (True) or reseeded (False) IK."""
         direction = 1.0 if pitch < 0 else -1.0
         coarse = self.cfg.pitch_step
         n = int(round(self.cfg.pitch_tolerance / coarse))
-        for track in (True, False):
+        for track in modes:
             for i in range(n + 1):
                 p = pitch + direction * i * coarse
                 if self._ik(pos, p, roll, q, track).ok:
@@ -216,14 +217,8 @@ class Planner:
         segments = []
         q = np.array(q_start, float)
         if tool_like:
-            lift_z = max(safe, p0[2])
-            lifted = start
-            if lift_z - p0[2] >= cfg.min_vertical:
-                top = np.array([p0[0], p0[1], lift_z])
-                pitch_l = self.feasible_pitch(top, pitch0, roll0, q)
-                if pitch_l is None:
-                    raise Unreachable(f"cannot lift to {lift_z:.2f} m here")
-                lifted = (top, pitch_l, roll0)
+            lifted = self._lift(q, start, [max(safe, p0[2]), max(cfg.safe_z, p0[2])])
+            if lifted is not start:
                 segments.append(self.move(q, start, lifted, v, "lift"))
                 q = segments[-1].q[-1]
             segments.append(self.move(q, lifted, above, v, "travel"))
@@ -233,6 +228,57 @@ class Planner:
         if safe - pos[2] > 0.002:
             segments.append(self.move(q, above, goal, v, "descend"))
         return self.blend(segments, v), pitch_t
+
+    def handover_pose(self, point, pitch, roll, q_seed, region, toward=None, step=0.02):
+        """Reachable tool pose for a static handover point. The point is clamped into `region` (has `clamp`), then
+        gets the steepest reachable pitch at or after `pitch`. If it has no IK at all, candidates walk in `step`
+        increments from the clamped point toward `toward` (default: the region center), and the first reachable
+        one is used. Returns (pos, pitch); raises Unreachable if nothing on that line is reachable."""
+        start = np.asarray(region.clamp(list(np.asarray(point, float))), float)
+        if toward is None:
+            toward = [0.5 * (lo + hi) for lo, hi in (region.x, region.y, region.z)]
+        end = np.asarray(region.clamp(list(np.asarray(toward, float))), float)
+        n = max(1, int(math.ceil(np.linalg.norm(end - start) / step)))
+        candidates = [start + s * (end - start) for s in np.linspace(0.0, 1.0, n + 1)]
+        candidates = [c for c in candidates if c[2] >= self.cfg.min_z]
+        for track in (True, False):
+            for pos in candidates:
+                p = self.feasible_pitch(pos, pitch, roll, q_seed, modes=(track,))
+                if p is not None:
+                    return pos, p
+        raise Unreachable(f"no reachable handover point between {np.round(start, 3).tolist()} and "
+                          f"{np.round(end, 3).tolist()}")
+
+    def plan_retreat(self, q_start, lift, home_q, v):
+        """Retreat after a handover: straight up by `lift` keeping pitch and roll (skipped if not reachable),
+        then a joint move home, blended into one motion that ends at standstill."""
+        q = np.array(q_start, float)
+        segments = []
+        if lift > 0:
+            p0, pitch0, roll0 = self.kin.fk(q)
+            top = p0 + np.array([0.0, 0.0, lift])
+            try:
+                segments.append(self.cartesian(q, (p0, pitch0, roll0), (top, pitch0, roll0), v, "lift"))
+                q = segments[-1].q[-1]
+            except Unreachable:
+                pass
+        if not np.allclose(q, home_q):
+            segments.append(self.joint(q, home_q, v, "home"))
+        return self.blend(segments, v) if segments else []
+
+    def _lift(self, q, start, heights):
+        """Pose straight above the start at the first reachable height in `heights` (normally the travel height;
+        lower only if that is out of reach, e.g. a handover point above the table, then the travel rises). Returns
+        `start` itself when the lift would be shorter than min_vertical."""
+        p0, pitch0, roll0 = start
+        for z in heights:
+            if z - p0[2] < self.cfg.min_vertical:
+                return start
+            top = np.array([p0[0], p0[1], z])
+            pitch_l = self.feasible_pitch(top, pitch0, roll0, q)
+            if pitch_l is not None:
+                return (top, pitch_l, roll0)
+        raise Unreachable(f"cannot lift to {heights[0]:.2f} m here")
 
     def move(self, q, pose_a, pose_b, v, kind):
         """Straight tool path if one exists on the current IK branch, else a joint move to pose_b (smooth too, but

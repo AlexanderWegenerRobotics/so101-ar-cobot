@@ -62,6 +62,7 @@ minimum jerk profile `s = 10t^3 - 15t^4 + 6t^5` runs over the whole path with
 | `gripper` | Only move the gripper to `gripper` (0 closed, 100 open). |
 | `joints` | Joint space min jerk move to `joints` (degrees, missing joints keep their value). |
 | `home` | Joint move to `home_qpos` from `robot.yaml`. |
+| `retreat` | After a handover: straight up by `retreat_lift` (from `config/handover.yaml`, skipped if out of reach) keeping pitch and roll, then home, blended into one motion. |
 | `stream` | Teleop: follow `target` directly, tool speed limited to `max_speed`, pitch/roll at 2 rad/s, small IK step per tick. Holds if no update for 0.2 s. Keep the same `goal_id` while streaming. |
 | `stop` | Preempt the current goal and hold. |
 
@@ -79,7 +80,23 @@ A new goal preempts the running one (`preempted`). Status sequence: `accepted` (
 ## Parameters (`config/launch.yaml`)
 
 `safe_z` 0.08, `min_z` 0.0, `pitch_tolerance_deg` 25, `safety_timeout` 0.2, `stream_timeout` 0.2,
-`require_safety` true, `gripper_speed` 150, `gripper_settle` 0.4, `state_rate_hz` 30.
+`require_safety` true, `gripper_speed` 150, `gripper_settle` 0.4, `state_rate_hz` 30, `retreat_lift` (default from
+`config/handover.yaml`).
+
+## Handover goals
+
+The static handover uses the normal planner, nothing is replanned while the arm moves:
+
+- The task node gets the handover pose from `Planner.handover_pose`: the point is clamped into
+  `reachable_region` (`config/handover.yaml`), gets the steepest reachable pitch at or after the configured one
+  (0 = horizontal), and if it has no IK at all, candidates walk 2 cm at a time toward the region center (tracking IK
+  first, reseeded IK only if that finds nothing). Nothing reachable on that line: `Unreachable`, the task cancels.
+- The approach is a normal `pose` goal. Like every goal it is one minimum jerk profile, so it ends with zero
+  velocity and zero acceleration (tested in `tests/test_handover_planner.py`).
+- Lift fallback in `plan_pose`: the lift at the start normally goes up to the travel height (`max(safe_z, target
+  z)`). If that is out of reach at the start (cube on the table, handover point 20 cm up), it lifts only to `safe_z`
+  and the travel rises to the target. Sorting paths that worked before are unchanged.
+- The retreat is the `retreat` kind above. Speed scale and stop from the supervisor apply as for every goal.
 
 ## Logs
 

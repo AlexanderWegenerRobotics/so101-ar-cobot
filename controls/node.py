@@ -12,6 +12,7 @@ import numpy as np
 from controls.kinematics import ARM_JOINTS, GRIPPER, SO101Kinematics
 from controls.planner import Planner, PlannerConfig, Unreachable
 from controls.trajectory import Segment, Trajectory
+from interfaces.config import load_handover_config
 from interfaces.messages import ArmGoal, ArmPlan, ArmState, GoalStatus, SafetyState, Topic, ToolTarget
 from interfaces.node import Node
 
@@ -55,6 +56,7 @@ class ArmController(Node):
         self.blocked_error = p.get("blocked_error", 0.2)
         self.blocked_time = p.get("blocked_time", 0.5)
         self.blocked_since = None
+        self.retreat_lift = p.get("retreat_lift", load_handover_config().retreat_lift)
 
         obs = self._read()
         self.q_cmd = self.kin.robot_to_q(obs)
@@ -114,7 +116,7 @@ class ArmController(Node):
             self.grip_target = self.grip_cmd
             self._status(goal, "succeeded")
             return
-        if goal.kind not in ("pose", "stream", "joints", "home", "gripper"):
+        if goal.kind not in ("pose", "stream", "joints", "home", "gripper", "retreat"):
             self._status(goal, "rejected", f"unknown kind {goal.kind!r}")
             return
         t0 = time.perf_counter()
@@ -147,7 +149,9 @@ class ArmController(Node):
             if goal.gripper is None:
                 raise ValueError("gripper goal without gripper value")
             return Trajectory([]), None, note
-        if goal.kind == "home":
+        if goal.kind == "retreat":
+            segs = self.planner.plan_retreat(self.q_cmd, self.retreat_lift, self.home_q, v)
+        elif goal.kind == "home":
             segs = [self.planner.joint(self.q_cmd, self.home_q, v, "home")] if not np.allclose(self.q_cmd, self.home_q) else []
         elif goal.kind == "joints":
             q = self.q_cmd.copy()

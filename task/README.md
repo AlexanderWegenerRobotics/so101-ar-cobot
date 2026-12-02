@@ -12,7 +12,10 @@ mjpython launch.py vr             # with the Quest: the task node waits for Go o
 | `allocator.py` | Who does which cube and in which order (exact DP over the joint schedule). |
 | `node.py` | `TaskManager`: tracks cubes, replans on events, executes the robot's jobs, publishes `task/state`. |
 | `objects.py` | Cube and bin registry (color, mass, too heavy) from the scene manifest. |
-| `trials.py` | One row per trial in `logs/trials.csv`. |
+| `trials.py` | One row per trial in `logs/trials.csv` (sorting study, live numbers for the headset). |
+| `handover.py` | Static handover: handover point from the predicted hand, `HandoverMachine` (phases after the pick). |
+| `metrics.py` | Metrics for both scenarios, `logs/runs/<run>/trials.csv` and `events.csv`. |
+| `summarize.py` | `python -m task.summarize [run_dir]`: comparison per scenario. |
 
 ## Allocation
 
@@ -93,9 +96,58 @@ there. When the plan has no cube left for the robot (all done, or everything ope
 after 1 s (`idle_home_delay`) and waits there. A failure opens the gripper, waits 1 s and replans; after 3 failures the cube goes to the human. A move that
 fails as `blocked` (arm hit something, see controls) does not count as an attempt.
 
+## Scenarios
+
+`scenario` param (`sorting` default, `handover`) or `set_scenario` on `operator/command` (`mode: sorting /
+handover`). Switching ends the running trial (`completed = 0`) and waits for the next one; it is refused while the
+robot holds a cube.
+
+**Handover** (robot to human, static). The robot does nothing on its own. Pointing at a cube (`select_object`) means
+"bring me this one" (queued if the robot is busy, refused with the reason if the robot cannot lift it). Phases:
+
+| Phase | What happens | Leaves when |
+|---|---|---|
+| `idle` | nothing requested | a request comes in |
+| `select` | request queued | the arm is free and the cube lies still |
+| `pick` | the normal pick steps (approach, descend, close, check grasp) | grasp ok (or failure: retry, up to 3) |
+| `approach` | handover point computed **once** and locked, published on `handover/goal` (Quest shows it), `pose` goal after `propose_time` | goal succeeded (arm at standstill there) |
+| `monitored_stop` | wait for the supervisor | supervisor mode `release` (hand dwelled at the point) |
+| `release` | open the gripper | gripper open and supervisor in `retreat` |
+| `retreat` | `retreat` goal (up, then home) | done: `handover/goal` with `active: false` |
+
+Handover point: palm from `hand/state` (Kalman, if valid and fresh) or the raw `hand` sample, predicted forward by
+its age plus `predict_horizon` at constant velocity, moved `standoff` toward the robot, clamped into
+`reachable_region` and IK checked (see controls/README). No hand within `hand_wait` (3 s): the default spot from
+`human_rest`. The task only follows the supervisor's mode; the release decision (hand within `handover_radius` for
+`release_dwell`) is the supervisor's.
+
+Cancel: no reachable point, approach rejected, or nobody reaches in within `release_timeout` (20 s): the marker
+is cleared and the robot puts the cube into its bin like in sorting. Losing the cube on the way counts as a failed
+attempt. Pause stops the arm and resumes the same phase toward the same locked point. A handed over cube is `done`
+and no longer tracked.
+
+## Metrics
+
+`task/metrics.py`, one directory per task node start: `logs/runs/<YYYYmmdd_HHMMSS>/trials.csv` (one row per
+trial: scenario, completion time, arm idle time and fraction, human wait, robot/human cubes, requests, handovers,
+handover mean/max, request to release, slowdowns and stops with their time) and `events.csv` (every robot job,
+handover, request, slowdown and stop with start, end, duration).
+
+- arm idle: no robot job (going home counts as idle)
+- human wait: sorting: no cube in hand and none suggested while cubes are still open; handover: a request is open
+  and its cube not released yet
+- slowdown / stop: `speed_scale < 1` / `stop` while the robot has a job; the monitored stop at the handover point is
+  not counted
+- handover duration: arm at standstill at the point -> gripper open
+
+```
+python -m task.summarize                 # newest run, completed trials, per scenario mean +- std
+python -m task.summarize --all logs/runs/20261202_180000
+```
+
 ## task/state
 
-`TaskState`: `mode`, `active_tag_id` (robot's cube), `human_next_tag_id`, `robot_step`, `message`, `plan`
+`TaskState`: `scenario`, `mode`, `active_tag_id` (robot's cube), `human_next_tag_id`, `robot_step`, `message`, `plan`
 (`makespan`, `human_time`, `robot_time`, `interference`, `alpha`, `human_cap`, `solve_ms`), and per cube
 `ObjectTask`: `owner` (robot / human / empty when done), `order` (0 = next for that agent), `status` (`pending`,
 `robot_active`, `human_active`, `done`), `reason` (why this owner: `planner`, `operator`, `too_heavy`,
@@ -108,8 +160,9 @@ fails as `blocked` (arm hit something, see controls) does not count as an attemp
 | `start`, `pause` | | auto mode on / off (pause stops the arm, resume restarts the current step) |
 | `set_mode` | `mode` | `auto`, `paused`, `teleop` (forwards `operator/teleop` as stream goals) |
 | `assign` | `tag_id`, `owner` | lock a cube to `robot` or `human` (null clears), whole plan is recomputed |
+| `set_scenario` | `mode` | `sorting` or `handover` (see Scenarios) |
 | `select_object` | `tag_id` | robot does this cube next: it becomes the starting point of a new plan (the robot's first pick in the DP: whenever the robot is free and this cube is open, it is the only job the robot may take). It is not locked, so everything else is planned from scratch with the normal rules and the human budget of the current mix: cubes the robot had before can move to you. If the robot is only reaching for another cube it switches now; if it holds one it places that first. Only one cube can be "next" |
-| `cancel` | | clear all operator locks |
+| `cancel` | | clear all operator locks; in handover also the requests that are not in progress yet |
 | `set_alpha` | `value` | move along the trade-off, whole plan is recomputed |
 | `replan` | | replan now |
 | `reset_scene` | `mode` | next trial: arm home (smooth), then cubes reset (sim), then paused until Go. `mode: new_layout` draws a new random layout (seed 1 to 9999), anything else keeps the current one, so trials can be repeated on the same layout |
@@ -122,6 +175,9 @@ Assigning a human-only cube to the robot is refused with the reason in `message`
 robot time model scales with it), `approach` 0.06,
 `drop_z` 0.09, `bin_slot` 0.025, `max_failures` 3, `max_tilt_deg` 15, `gripper_empty` 6, `lost_distance` 0.05,
 `moved_threshold` 0.02, `human_rest` [0.55, 0, 0.12] (where the human is assumed when no hand is tracked).
+Handover: `scenario` (sorting), `handover` (overrides for `config/handover.yaml`), `handover_speed` 0.15,
+`propose_time` 0.5 (marker shown before the arm moves), `hand_wait` 3.0, `hand_max_age` 0.5, `release_timeout` 20,
+`metrics_dir` (default `logs/runs/<start time>`).
 
 ## Log
 
