@@ -2,6 +2,8 @@
 
 Shared definitions every module uses: coordinate frames, the pose type and the object state message.
 
+The hand filter, latency monitoring, velocity based speed and separation monitoring and the handover have their own page: [`docs/interfaces.md`](../docs/interfaces.md).
+
 ## Frames
 
 | Frame | Where | Axes | Used by |
@@ -44,7 +46,7 @@ Object properties like color, mass or "too heavy" are not part of `ObjectState`.
 
 ## Message bus
 
-All modules talk only through messages on a ZeroMQ bus, never by calling each other. Python nodes run as threads in one process (`launch.py`) because in sim they share one MuJoCo world. Unity connects through the Quest bridge (`interfaces/quest_bridge.py`, TCP port 5560, one `{"topic": ..., "msg": ...}` JSON object per line). It forwards `objects`, `arm/state`, `arm/plan`, `safety`, `task/state` and `sim/*` to the Quest and accepts `hand`, `operator/command` and `operator/teleop` from it. It sends the latest `sim/scene_info` right after the Quest connects.
+All modules talk only through messages on a ZeroMQ bus, never by calling each other. Python nodes run as threads in one process (`launch.py`) because in sim they share one MuJoCo world. Unity connects through the Quest bridge (`interfaces/quest_bridge.py`, TCP port 5560, one `{"topic": ..., "msg": ...}` JSON object per line). It forwards `objects`, `arm/state`, `arm/plan`, `safety`, `task/state`, `handover/goal`, `clock/request` and `sim/*` to the Quest and accepts `hand`, `operator/command`, `operator/teleop` and `clock/reply` from it. It sends the latest `sim/scene_info` right after the Quest connects.
 
 - Broker: publishers connect to port 5555, subscribers to port 5556 (`config/bus.yaml`). The launcher starts it.
 - Wire format: ZeroMQ multipart `[topic, json]`. The JSON has a `type` field with the message class name. Field names are the same as in `interfaces/messages.py`.
@@ -78,7 +80,11 @@ controls ──arm/state, arm/plan──▶ everyone        task ──task/stat
 | Topic | Message | From → To | Rate |
 |---|---|---|---|
 | `objects` | `ObjectArray` | perception → all | 30 Hz |
-| `hand` | `HandState` | Quest app (or sim hand) → all | 30 to 60 Hz |
+| `hand` | `HandSample` | Quest app (or sim hand) → all | 30 to 60 Hz |
+| `hand/state` | `HandState` (filtered) | Kalman → supervisor, task | 30 Hz |
+| `latency` | `LatencyReport` | latency monitor → supervisor | 10 Hz |
+| `clock/request`, `clock/reply` | `ClockSyncRequest`, `ClockSyncReply` | latency monitor ↔ Quest | 2 Hz |
+| `handover/goal` | `HandoverGoal` | task → supervisor, Unity | on change |
 | `arm/goal` | `ArmGoal` | task → supervisor | on event, 30 Hz when streaming |
 | `arm/command` | `ArmGoal` | supervisor → controls | same as `arm/goal` |
 | `arm/status` | `GoalStatus` | controls → task, supervisor | on change |
@@ -117,9 +123,9 @@ How controls plans and executes these: `controls/README.md`.
 
 **`ArmPlan`**: `goal_id`, `waypoints` (list of tool positions). For the AR path overlay.
 
-**`SafetyState`**: `speed_scale` 0 to 1, `stop`, `zone` (`clear`, `slow`, `stop`), `reason`, `min_distance` (hand to arm, meters).
+**`SafetyState`**: `speed_scale` 0 to 1, `stop`, `zone` (`clear`, `slow`, `stop`), `reason`, `min_distance` (hand to arm, meters), plus `mode`, `protective_distance`, `closing_speed`, `fallback`, `hand_stamp` (see `docs/interfaces.md`).
 
-**`HandState`**: `side`, `tracked`, `joints` (26 positions in OpenXR order, see `HAND_JOINTS`), `pinch` 0 to 1, `ray_origin` and `ray_dir` (pointing ray from the index finger), `source`. When `tracked` is false, `joints` can be empty.
+**`HandSample`** (was `HandState`): `side`, `tracked`, `joints` (26 positions in OpenXR order, see `HAND_JOINTS`), `pinch` 0 to 1, `ray_origin` and `ray_dir` (pointing ray from the index finger), `source`, plus `position`, `velocity`, `quest_stamp`, `seq`, `confidence`, `recv_stamp` (see `docs/interfaces.md`). When `tracked` is false, `joints` can be empty. `HandState` is now the filtered palm state on `hand/state`.
 
 **`ObjectArray`**: `objects` (list of `ObjectState`), `source`.
 

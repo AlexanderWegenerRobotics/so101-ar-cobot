@@ -20,3 +20,33 @@ slow_buffer: 0.15     # m
 link_radius: 0.03     # m
 finger_radius: 0.01   # m
 hysteresis: 0.03      # m, a stop is released only above S + hysteresis
+
+# Velocity based speed and separation monitoring (ISO 10218-2:2025, formerly ISO/TS 15066). Read with
+# interfaces.config.load_ssm_config(). The fixed S above stays the guaranteed fallback (and what UPPAAL checks).
+# S_p = v_h*(T_r + T_s) + v_r*T_r + S_s + C + Z_d + Z_r
+#   v_h  closing speed of the hand (Kalman), or human_speed_fallback in fallback
+#   T_r  reaction time = LatencyReport.total_p95 + 1/rate_hz + command_latency
+#   T_s  stopping_time, S_s stopping_distance, C intrusion_distance
+#   Z_d  sigma_factor * hand position std along the separation direction (Kalman covariance)
+#   Z_r  robot_position_uncertainty
+ssm:
+  enabled: true
+  sigma_factor: 3.0                 # Z_d = sigma_factor * std
+  human_speed_fallback: 2.0         # m/s, ISO 13855 K near the hazard
+  human_speed_fallback_far: 1.6     # m/s, ISO 13855 K when the separation is above far_distance
+  far_distance: 0.5                 # m
+  human_speed_min: 0.0              # m/s, lower clamp on the closing speed used in S_p (0: receding hand adds nothing)
+  command_latency: 0.03             # s, placeholder, command sent to servos moving (Beatrice measures)
+  stopping_time: 0.10               # s, placeholder, T_s at full speed (controls/measure_stop.py)
+  stopping_distance: 0.025          # m, placeholder, S_s at full speed (arm_speed * stopping_time / 2)
+  intrusion_distance: 0.05          # m, C: finger reach beyond the tracked palm sphere
+  human_position_uncertainty: 0.05  # m, Z_d in fallback (no usable covariance)
+  robot_position_uncertainty: 0.01  # m, Z_r
+  hand_radius: 0.10                 # m, palm sphere around HandState.position
+  slow_buffer: 0.10                 # m, slow down between S_p and S_p + slow_buffer
+  hysteresis: 0.03                  # m
+  fallback_recovery_time: 0.5       # s, conditions must be fine this long before leaving FALLBACK
+  standstill_joint_speed: 2.0       # deg/s, every joint below this counts as standstill
+  standstill_time: 0.2              # s, standstill this long before MONITORED_STOP
+  handover_position_tolerance: 0.015 # m, tool within this of the handover target for MONITORED_STOP
+  gripper_open_threshold: 60        # 0..100, gripper above this means released (RELEASE -> RETREAT)

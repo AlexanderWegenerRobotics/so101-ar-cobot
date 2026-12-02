@@ -3,6 +3,7 @@ import time
 import types
 import typing
 from dataclasses import dataclass, field
+from enum import Enum
 
 import numpy as np
 
@@ -32,6 +33,11 @@ class Topic:
     TASK_STATE = "task/state"
     OPERATOR_COMMAND = "operator/command"
     OPERATOR_TELEOP = "operator/teleop"
+    HAND_STATE = "hand/state"
+    LATENCY = "latency"
+    CLOCK_REQUEST = "clock/request"
+    CLOCK_REPLY = "clock/reply"
+    HANDOVER_GOAL = "handover/goal"
     SIM_SCENE_INFO = "sim/scene_info"
     SIM_SCENE = "sim/scene"
 
@@ -87,6 +93,26 @@ class ArmPlan:
     stamp: float = field(default_factory=now)
 
 
+class SupervisorMode(str, Enum):
+    NORMAL = "normal"
+    HANDOVER_APPROACH = "handover_approach"
+    MONITORED_STOP = "monitored_stop"
+    RELEASE = "release"
+    RETREAT = "retreat"
+    FALLBACK = "fallback"
+
+
+@dataclass
+class SpeedCommand:
+    """What the supervisor tells controls. Travels on the bus inside SafetyState (speed_scale, stop, reason)."""
+    speed_scale: float
+    stop: bool = False
+    reason: str = ""
+
+    def __post_init__(self):
+        self.speed_scale = 0.0 if self.stop else min(1.0, max(0.0, float(self.speed_scale)))
+
+
 @dataclass
 class SafetyState:
     speed_scale: float
@@ -95,11 +121,27 @@ class SafetyState:
     reason: str = ""
     min_distance: float | None = None
     raw_distance: float | None = None
+    mode: str = SupervisorMode.NORMAL.value
+    protective_distance: float | None = None
+    closing_speed: float | None = None
+    fallback: bool = False
+    hand_stamp: float | None = None
     stamp: float = field(default_factory=now)
+
+    @classmethod
+    def from_command(cls, cmd, **fields):
+        return cls(speed_scale=cmd.speed_scale, stop=cmd.stop, reason=cmd.reason, **fields)
+
+    @property
+    def command(self):
+        return SpeedCommand(self.speed_scale, self.stop, self.reason)
 
 
 @dataclass
-class HandState:
+class HandSample:
+    """One hand sample from the Quest (topic `hand`). `position`/`velocity` are the palm in base, velocity computed
+    on the Quest from its own capture timestamps. `quest_stamp` is the capture time in the Quest clock, `recv_stamp`
+    the PC time the bridge read the packet, `stamp` the sender's wall clock (legacy, not for latency)."""
     side: str
     tracked: bool
     joints: list = field(default_factory=list)
@@ -107,6 +149,101 @@ class HandState:
     ray_origin: list | None = None
     ray_dir: list | None = None
     source: str = "quest"
+    position: list | None = None
+    velocity: list | None = None
+    quest_stamp: float | None = None
+    seq: int | None = None
+    confidence: float = 1.0
+    recv_stamp: float | None = None
+    stamp: float = field(default_factory=now)
+
+
+@dataclass
+class HandState:
+    """Filtered, latency compensated palm state (topic `hand/state`), predicted to `stamp` (PC clock).
+    `covariance` is 6x6 over (position, velocity), row major nested lists."""
+    side: str
+    valid: bool
+    position: list | None = None
+    velocity: list | None = None
+    covariance: list | None = None
+    sample_age: float | None = None
+    recv_stamp: float | None = None
+    seq: int | None = None
+    reason: str = ""
+    source: str = "kalman"
+    stamp: float = field(default_factory=now)
+
+    def position_std(self, direction=None):
+        """Position standard deviation along a direction (or the largest one if None), meters."""
+        if self.covariance is None:
+            return None
+        P = np.asarray(self.covariance, float)[:3, :3]
+        if direction is None:
+            return float(np.sqrt(max(np.linalg.eigvalsh(P).max(), 0.0)))
+        u = np.asarray(direction, float)
+        u = u / np.linalg.norm(u)
+        return float(np.sqrt(max(u @ P @ u, 0.0)))
+
+
+@dataclass
+class LatencyReport:
+    """Runtime latency (topic `latency`), seconds. `clock_offset` = quest clock - pc clock, so
+    pc_time = quest_time - clock_offset. `comm_*` is capture (Quest) to receive (PC), over the last `window` seconds.
+    `processing_*` is bridge receive to supervisor output. `tracking_latency` is the offline measured Quest
+    pipeline delay from config. `total_p95` = tracking_latency + comm_p95 + processing_p95, checked against `budget`."""
+    clock_offset: float | None
+    synced: bool = False
+    rtt: float | None = None
+    comm_mean: float | None = None
+    comm_p95: float | None = None
+    comm_max: float | None = None
+    processing_mean: float | None = None
+    processing_p95: float | None = None
+    processing_max: float | None = None
+    tracking_latency: float = 0.0
+    total_p95: float | None = None
+    budget: float = 0.0
+    budget_exceeded: bool = True
+    window: float = 0.0
+    samples: int = 0
+    stamp: float = field(default_factory=now)
+
+
+@dataclass
+class ClockSyncRequest:
+    """PC -> Quest (topic `clock/request`). The bridge overwrites `pc_send` right before the socket write."""
+    seq: int
+    pc_send: float = field(default_factory=now)
+
+
+@dataclass
+class ClockSyncReply:
+    """Quest -> PC (topic `clock/reply`). `pc_send` echoed, `quest_recv`/`quest_send` in the Quest clock (the clock of
+    `HandSample.quest_stamp`), `pc_recv` filled by the bridge when the line arrives."""
+    seq: int
+    pc_send: float
+    quest_recv: float
+    quest_send: float
+    pc_recv: float | None = None
+
+    def offset(self):
+        return ((self.quest_recv - self.pc_send) + (self.quest_send - self.pc_recv)) / 2.0
+
+    def rtt(self):
+        return (self.pc_recv - self.pc_send) - (self.quest_send - self.quest_recv)
+
+
+@dataclass
+class HandoverGoal:
+    """Static handover point (topic `handover/goal`), computed once and locked. `active` false clears it
+    (handover finished or cancelled)."""
+    goal_id: str
+    target: ToolTarget
+    locked: bool = True
+    active: bool = True
+    tag_id: int | None = None
+    side: str | None = None
     stamp: float = field(default_factory=now)
 
 
@@ -197,13 +334,16 @@ class ScenePoses:
 
 
 MESSAGE_TYPES = {cls.__name__: cls for cls in [
-    ToolTarget, ArmGoal, GoalStatus, ArmState, ArmPlan, SafetyState, HandState,
+    ToolTarget, ArmGoal, GoalStatus, ArmState, ArmPlan, SafetyState, HandSample, HandState,
     ObjectArray, ObjectTask, TaskState, OperatorCommand, TeleopTarget, ObjectState, Pose,
-    SceneInfo, ScenePoses, WorkspaceMap,
+    SceneInfo, ScenePoses, WorkspaceMap, SpeedCommand, LatencyReport, ClockSyncRequest, ClockSyncReply,
+    HandoverGoal,
 ]}
 
 
 def to_jsonable(obj):
+    if isinstance(obj, Enum):
+        return obj.value
     if isinstance(obj, Pose):
         return obj.to_dict()
     if isinstance(obj, ObjectState):
