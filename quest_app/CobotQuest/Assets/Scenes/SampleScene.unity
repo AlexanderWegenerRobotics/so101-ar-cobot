@@ -1341,7 +1341,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: f70a21d07ef9b44a486aee23dd4397c3, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::Cobot.CobotBridge
-  host: 10.0.0.246
+  host: 10.0.0.111
   port: 5560
   reconnectSeconds: 2
 --- !u!4 &1375737371
