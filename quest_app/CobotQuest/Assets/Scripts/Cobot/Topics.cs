@@ -11,6 +11,9 @@ namespace Cobot
         public const string TaskState = "task/state";
         public const string OperatorCommand = "operator/command";
         public const string OperatorTeleop = "operator/teleop";
+        public const string HandoverGoal = "handover/goal";
+        public const string ClockRequest = "clock/request";
+        public const string ClockReply = "clock/reply";
         public const string SimSceneInfo = "sim/scene_info";
         public const string SimScene = "sim/scene";
     }
