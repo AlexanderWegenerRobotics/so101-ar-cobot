@@ -1,6 +1,6 @@
 import numpy as np
 
-from interfaces.messages import HAND_JOINTS, HandState, Topic
+from interfaces.messages import HAND_JOINTS, HandSample, Topic
 from interfaces.node import Node
 from interfaces.transforms import Pose
 
@@ -35,7 +35,7 @@ def hand_state(side, wrist_pose, source, pinch=0.0):
     joints = wrist_pose * flat_hand(side)
     idx_p, idx_t = HAND_JOINTS.index("index_proximal"), HAND_JOINTS.index("index_tip")
     ray = joints[idx_t] - joints[idx_p]
-    return HandState(side=side, tracked=True, joints=joints.tolist(), pinch=pinch,
+    return HandSample(side=side, tracked=True, joints=joints.tolist(), pinch=pinch,
                      ray_origin=joints[idx_t].tolist(), ray_dir=(ray / np.linalg.norm(ray)).tolist(), source=source)
 
 

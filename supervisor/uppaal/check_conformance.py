@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 import supervisor.node as sup  # noqa: E402
-from interfaces.messages import HAND_JOINTS, ArmGoal, ArmState, HandState, Topic  # noqa: E402
+from interfaces.messages import HAND_JOINTS, ArmGoal, ArmState, HandSample, Topic  # noqa: E402
 
 TOL_D = 1e-4
 TOL_SCALE = 1e-3
@@ -115,12 +115,12 @@ def run(node, clock, rng, seconds, mutate, seen):
             mode_left = int(rng.integers(1, 40))
         mode_left -= 1
         if mode == "ok" or (mode == "flicker" and rng.random() < 0.5):
-            msg = HandState(side="right", tracked=True, joints=cloud.tolist(), stamp=clock.t)
+            msg = HandSample(side="right", tracked=True, joints=cloud.tolist(), stamp=clock.t)
             last_seen = (cloud.copy(), clock.t)
         elif mode == "silent":
             msg = None
         else:
-            msg = HandState(side="right", tracked=False, joints=[], stamp=clock.t)
+            msg = HandSample(side="right", tracked=False, joints=[], stamp=clock.t)
         if msg is not None:
             node.sub.queue.append((Topic.HAND, msg))
         goals = []

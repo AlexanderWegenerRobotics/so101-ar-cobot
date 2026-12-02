@@ -1,0 +1,25 @@
+# Hand state estimation and latency monitoring (Task 2). Read with interfaces.config.load_hand_tracking_config().
+clock_sync:
+  rate_hz: 2.0          # clock/request rate
+  keep: 8               # offset from the lowest round trip samples among the last `keep`
+  max_rtt: 0.10         # s, replies slower than this are ignored
+
+latency:
+  window: 2.0           # s, sliding window for mean / p95 / max
+  budget: 0.10          # s, LatencyReport.total_p95 above this sets budget_exceeded
+  tracking_latency: 0.03  # s, placeholder, Quest internal tracking delay (measured offline with a phone video)
+  publish_hz: 10.0
+  log_dir: logs/latency # gitignored
+
+kalman:
+  process_accel_std: 3.0  # m/s^2, white acceleration noise of the constant velocity model
+  meas_pos_std: 0.01      # m, Quest palm position noise
+  meas_vel_std: 0.15      # m/s, Quest velocity noise
+  init_pos_std: 0.05      # m
+  init_vel_std: 1.0       # m/s
+
+validity:
+  max_sample_age: 0.15    # s, newest sample older than this: invalid (stale)
+  max_position_std: 0.05  # m, largest position std above this: invalid
+  min_confidence: 0.5     # samples below this confidence are not used
+  max_gap: 0.25           # s, no tracked sample for this long: reset the filter on the next one

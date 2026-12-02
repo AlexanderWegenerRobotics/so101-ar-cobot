@@ -31,7 +31,7 @@ import mujoco
 import numpy as np
 import yaml
 
-from interfaces.messages import ArmGoal, ArmState, HandState, SafetyState, Topic
+from interfaces.messages import ArmGoal, ArmState, HandSample, SafetyState, Topic
 from interfaces.node import Node
 
 CONFIG = Path(__file__).resolve().parents[1] / "config" / "supervisor.yaml"
@@ -115,7 +115,7 @@ class SafetySupervisor(Node):
                 self.publish(Topic.ARM_COMMAND, msg)
             elif topic == Topic.ARM_STATE and isinstance(msg, ArmState):
                 self.arm_state, self.arm_time = msg, now
-            elif topic == Topic.HAND and isinstance(msg, HandState) and msg.tracked and msg.joints:
+            elif topic == Topic.HAND and isinstance(msg, HandSample) and msg.tracked and msg.joints:
                 self.hands[msg.side] = (np.asarray(msg.joints, float), now)
 
         dist, age, raw = None, 0.0, None

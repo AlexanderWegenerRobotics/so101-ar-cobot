@@ -32,3 +32,7 @@ py-modules = ["launch"]
 
 [tool.setuptools.packages.find]
 include = ["hardware*", "interfaces*", "perception*", "sim*", "task*", "controls*", "supervisor*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
