@@ -2,7 +2,9 @@
 rule the UPPAAL model assumes. If the code and the model ever disagree, this fails.
 
 No bus and no sim world: the node is driven directly, with a fake clock, a fake subscriber and the real forward
-kinematics. Each run moves one hand toward and away from the arm at up to hand_speed while the arm moves, drops
+kinematics. There is no latency report and no hand/state, so the node runs in FALLBACK, i.e. the verified rule with
+S raised to the fallback S (ISO 13855 worst case, never below the fixed S). --legacy turns SSM off, so the rule runs
+with the fixed S itself, exactly the S in the model. Each run moves one hand toward and away from the arm at up to hand_speed while the arm moves, drops
 tracking at random (single frames, flicker, long gaps, the whole hand stream going silent), lets arm/state go
 stale now and then, and sends arm goals.
 
@@ -19,6 +21,7 @@ Checks every tick:
     python supervisor/uppaal/check_conformance.py                 200 runs of 30 s
     python supervisor/uppaal/check_conformance.py --runs 20 --seed 1
     python supervisor/uppaal/check_conformance.py --mutate        break the age rule on purpose, the check must fail
+    python supervisor/uppaal/check_conformance.py --legacy        SSM off: the rule with the fixed S
 """
 import argparse
 import sys
@@ -55,8 +58,8 @@ class Clock:
         return self.t
 
 
-def make_node(clock):
-    node = sup.SafetySupervisor(bus_cfg=None)
+def make_node(clock, legacy=False):
+    node = sup.SafetySupervisor(bus_cfg=None, ssm={"enabled": False} if legacy else {})
     node.sub = FakeSub()
     node.out = []
     node.publish = lambda topic, msg: node.out.append((topic, msg))
@@ -71,9 +74,12 @@ def clearance(node, joints, hand):
 
 
 def run(node, clock, rng, seconds, mutate, seen):
-    S, slow, hyst, vh = node.S, node.slow, node.hysteresis, node.hand_speed
+    S = node.S_fallback if node.ssm.enabled else node.S
+    slow, hyst, vh = S + node.slow_buffer, node.hysteresis, node.hand_speed
     dt = 1.0 / node.rate_hz
     node.hands, node.arm_state, node.arm_time, node.stopped = {}, None, None, False
+    node.hand_states, node.seen, node.latency, node.dq, node.joint_speed = {}, set(), None, None, None
+    node.modes = sup.ModeMachine(node.ssm, node.handover)
     joints = dict(HOME)
     arm_dir = {j: rng.uniform(-1, 1) for j in JOINTS}
     start = node.arm_points(joints)[-1]
@@ -142,6 +148,8 @@ def run(node, clock, rng, seconds, mutate, seen):
 
         if forwarded != goals:
             errors.append(f"{where} goals: sent {len(goals)}, forwarded {len(forwarded)}")
+        if node.ssm.enabled and (safety.mode != "fallback" or not safety.fallback):
+            errors.append(f"{where} rule: no latency report but mode {safety.mode}, fallback {safety.fallback}")
         if safety.stop != (safety.zone == "stop"):
             errors.append(f"{where} rule: zone {safety.zone} but stop = {safety.stop}")
 
@@ -191,10 +199,11 @@ def main():
     ap.add_argument("--seconds", type=float, default=30.0)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--mutate", action="store_true")
+    ap.add_argument("--legacy", action="store_true")
     args = ap.parse_args()
 
     clock = Clock()
-    node = make_node(clock)
+    node = make_node(clock, args.legacy)
     rng = np.random.default_rng(args.seed)
     seen = {"clear": 0, "slow": 0, "stop": 0, "tracking lost": 0, "arm stale": 0}
     ticks, failed, first = 0, 0, []
@@ -204,7 +213,8 @@ def main():
         if errors:
             failed += 1
             first += [f"run {r}: {e}" for e in errors[:3]]
-    print(f"S = {node.S:.3f} m, {args.runs} runs, {ticks} ticks, {failed} runs with mismatches")
+    S = node.S if args.legacy else node.S_fallback
+    print(f"S = {S:.3f} m ({'fixed' if args.legacy else 'fallback'}), {args.runs} runs, {ticks} ticks, {failed} runs with mismatches")
     print("ticks: " + ", ".join(f"{k} {v}" for k, v in seen.items()))
     for line in first[:10]:
         print("  " + line)

@@ -6,9 +6,12 @@ supervisor's job harder (times and error up, thresholds and hysteresis down), so
     python supervisor/uppaal/gen_model.py            rewrite the constants in safe_hands_v2.xml
     python supervisor/uppaal/gen_model.py --check    only compare, exit 1 if the model is out of date
     python supervisor/uppaal/gen_model.py --verify   rewrite, then run verifyta on all queries
+    python supervisor/uppaal/gen_model.py --fallback verify a copy with S = the fallback S (the S the node uses in
+                                                     FALLBACK); safe_hands_v2.xml itself keeps the fixed S
 """
 import argparse
 import math
+import tempfile
 import re
 import shutil
 import subprocess
@@ -20,7 +23,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from supervisor.node import CONFIG, safe_distance  # noqa: E402
+from interfaces.config import load_hand_tracking_config, load_ssm_config  # noqa: E402
+from supervisor.node import CONFIG, fallback_distance, safe_distance  # noqa: E402
 
 MODEL = Path(__file__).resolve().parent / "safe_hands_v2.xml"
 STEPS_PER_TICK = 3
@@ -36,7 +40,7 @@ def down(x):
     return math.floor(x + EPS)
 
 
-def model_constants(cfg):
+def model_constants(cfg, s=None):
     dt = 1.0 / (cfg["rate_hz"] * STEPS_PER_TICK)
     unit = min(cfg["hand_speed"], cfg["arm_speed"]) * dt
     va = up(cfg["arm_speed"] * dt / unit)
@@ -47,7 +51,7 @@ def model_constants(cfg):
         "VH": up(cfg["hand_speed"] * dt / unit),
         "VA": va,
         "C_ERR": up(cfg.get("tracking_error", cfg["margin"]) / unit),
-        "S": down(safe_distance(cfg) / unit),
+        "S": down((safe_distance(cfg) if s is None else s) / unit),
         "BUF": down(cfg["slow_buffer"] / unit),
         "HYST": down(cfg["hysteresis"] / unit),
     }
@@ -87,9 +91,19 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--verify", action="store_true")
+    ap.add_argument("--fallback", action="store_true")
     args = ap.parse_args()
 
     cfg = yaml.safe_load(CONFIG.read_text())
+    if args.fallback:
+        s = fallback_distance(cfg, load_ssm_config(), load_hand_tracking_config())
+        c, dt, unit = model_constants(cfg, s)
+        print(f"fallback S = {s:.3f} m -> {c['S']} units")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / MODEL.name
+            path.write_text(write_constants(MODEL.read_text(), c), newline="\n")
+            sys.exit(0 if verify(path) else 1)
+
     c, dt, unit = model_constants(cfg)
     print(f"step {dt * 1000:.2f} ms, unit {unit * 1000:.2f} mm, S = {safe_distance(cfg):.3f} m -> {c['S']} units")
 

@@ -2,15 +2,71 @@
 
 `supervisor.node:SafetySupervisor` sits between the task node and the controller: `arm/goal` -> `arm/command`, plus
 `safety` at 30 Hz. Speed and separation monitoring between your hands and the arm. Settings are in
-`config/supervisor.yaml`.
+`config/supervisor.yaml` (flat keys: the fixed rule, `ssm:` the velocity based part), `config/hand_tracking.yaml`
+(validity, latency budget) and `config/handover.yaml`. Contracts: [`docs/interfaces.md`](../docs/interfaces.md).
 
-- Arm: points along every moving link (shoulder out to the jaw), from `arm/state` joints and forward kinematics on
-  the MuJoCo model. The fixed base is not counted.
+| File | What |
+|---|---|
+| `node.py` | The node: inputs, mode, which rule runs, goal forwarding, `safety` |
+| `ssm.py` | ISO 10218-2 math: closest points, closing speed, protective distance, fallback S, speed scale |
+| `modes.py` | Mode machine: `normal`, `handover_approach`, `monitored_stop`, `release`, `retreat`, `fallback` |
+
+## Velocity based SSM (`normal`, `handover_approach`, `retreat`)
+
+- Hand: the filtered palm from `hand/state` (Kalman), predicted to now, as a sphere of `ssm.hand_radius`.
+- Arm: one capsule of `link_radius` per moving link (shoulder out to the jaw, plus gripper to tool tip).
+- For every hand and capsule: closest point on the capsule axis, its velocity from the MuJoCo Jacobian and the joint
+  velocities (differenced `arm/state`, so the closest link counts, not only the tool), and with `u` the unit vector
+  from the hand to that point:
+
+```
+v_h = v_hand . u      v_r = -v_arm . u      v_c = v_h + v_r   (closing speed, positive = approaching)
+S_p = max(v_c, v_min) * T_r + max(v_h, v_min) * T_s + S_s + C + Z_d + Z_r
+T_r = LatencyReport.total_p95 + 1 / rate_hz + command_latency
+Z_d = sigma_factor * hand position std along u (Kalman covariance)
+```
+
+During the reaction time both keep their velocity, so the gap closes by `v_c * T_r`; an arm moving away is credited.
+During the stopping time the hand keeps `v_h` and the arm's own travel is `S_s`; an arm moving away is not credited
+there. The pair with the smallest margin `d - S_p` decides (`d` = surface distance):
+
+| Margin | Zone | Arm |
+|---|---|---|
+| > `ssm.slow_buffer` | `clear` | full speed |
+| 0 to `ssm.slow_buffer` | `slow` | speed scale `margin / slow_buffer` |
+| < 0 | `stop` | holds; released above `ssm.hysteresis` |
+
+A hand following the arm at the arm's speed has `v_c` about 0 and keeps the arm at full speed. With the old
+distance zones the same hand put the arm in `slow`, caught up and forced a stop (`test_catch_up_*`).
+
+`safety` carries `protective_distance` (S_p), `closing_speed`, `min_distance` (d), `mode`, `fallback` and
+`hand_stamp` (bridge receive time of the hand data used, so `stamp - hand_stamp` is the processing latency).
+
+## Fallback (`fallback`)
+
+Entered from the SSM modes when SSM can't be trusted:
+
+- no `latency` report for 3 publish periods, or `budget_exceeded`
+- a hand that has been seen has no `hand/state`, a stale one (older than `validity.max_sample_age` + 1 tick), an
+  invalid one, or a position std above `validity.max_position_std`
+
+It leaves after `ssm.fallback_recovery_time` with everything fine, back to the mode it came from. In fallback the
+fixed rule below runs with S raised to the ISO 13855 worst case:
+
+```
+S_fb = max(S, K * (T_r + T_s) + v_r_max * T_r + S_s + C + Z_d_fb + Z_r)
+K = human_speed_fallback (2.0 m/s); if that gives more than far_distance, K = human_speed_fallback_far (1.6 m/s)
+and at least far_distance. T_r at the latency budget, v_r_max = arm_speed, Z_d_fb = human_position_uncertainty.
+```
+
+With the current config S_fb = 0.638 m. The supervisor starts in fallback (no latency report yet).
+
+### The fixed rule
+
+- Arm: points along every moving link, forward kinematics on the MuJoCo model. The fixed base is not counted.
 - Hands: all 26 joints of every hand (`hand`, Quest or sim) at its last tracked detection, and how long ago that was
   (`age`). Only a tracked message resets `age`; a hand that stops being tracked is never forgotten.
-- Distance: minimum point distance minus 3 cm link radius and 1 cm finger radius, minus `hand_speed * age`. While
-  tracking works `age` is about 0. During a dropout the hand could be anywhere in a sphere that grows at
-  `hand_speed`, so the arm keeps going if the hand was far and stops quickly if it was close.
+- Distance: minimum point distance minus 3 cm link radius and 1 cm finger radius, minus `hand_speed * age`.
 
 | Distance | Zone | Arm |
 |---|---|---|
@@ -18,22 +74,33 @@
 | S to S + 15 cm | `slow` | speed scale falls linearly from 1 to 0 |
 | < S | `stop` | holds (goal kept); released above S + 3 cm |
 | no hand seen yet | `clear` | full speed |
-| `arm/state` older than 0.2 s | `stop` | holds |
 
-The controller applies the scale by time-warping the motion along the same path, so a slowed arm never leaves its
-planned path, and stops when no `safety` message arrives for 0.2 s. Zone changes are logged with the distance and
-the time spent in the previous zone. `reason` says how far the hand is and, during a dropout, for how long it has
-not been seen. `min_distance` is the worst-case distance above and drives the zones. `raw_distance` is the same
-distance without the `hand_speed * age` term, i.e. to where each hand was last actually seen; the trial log
-(`task/trials.py`) records that one as `min_hand_arm_m`, so tracking dropouts don't show up as near misses. Both
-are filled with `enabled: false` too.
+`ssm.enabled: false` runs this rule with the fixed S all the time (the old supervisor, no fallback).
 
-`enabled: false` only monitors and logs, never slows the arm (baseline trials). `passthrough.py` is the old
-placeholder (no checks).
+`raw_distance` in `safety` is always this distance without the `hand_speed * age` term, in every mode; the trial log
+(`task/trials.py`) records it as `min_hand_arm_m`, so tracking dropouts don't show up as near misses.
+
+## Static handover
+
+| Mode | Rule |
+|---|---|
+| `handover_approach` | SSM. Entered on an active, locked `HandoverGoal` (unlocked goals are ignored) |
+| `monitored_stop` | Tool within `handover_position_tolerance` of the target and every joint below `standstill_joint_speed` for `standstill_time`. No distance rule, the hand may be inside S. Arm goals other than `stop` and opening the gripper are held and answered with `rejected` on `arm/status`. Any measured joint speed above `standstill_joint_speed` stops the arm |
+| `release` | A valid hand (and fine latency) within `handover_radius` of the target for `release_dwell`; an invalid hand resets the timer. Same rule as `monitored_stop`, the task sends the open-gripper goal |
+| `retreat` | Gripper above `gripper_open_threshold`. SSM again |
+| `normal` | `HandoverGoal` with `active: false`, from any handover mode (end or cancel) |
+
+The monitored stop doesn't send `stop` to controls, because controls scales the gripper motion with the speed scale
+too and the gripper must still open. The arm stands still because no motion goal gets through; if it moves anyway,
+the next tick stops it.
+
+## Every mode
+
+`arm/state` older than `arm_max_age`, or none yet, means stop. `enabled: false` only monitors and logs, never slows
+the arm and forwards every goal (baseline trials). `passthrough.py` is the old placeholder (no checks).
 
 Known limitation: a hand that has never been tracked since startup is ignored, so if only the right hand was ever
-seen, the left one counts as clear. There is no last position to measure from, so it can't be bounded. The UPPAAL
-model covers one hand.
+seen, the left one counts as clear. The UPPAAL model covers one hand.
 
 ## Separation distance S
 
@@ -44,11 +111,11 @@ S = v_h * (T_r + T_s) + v_r * T_r + v_r * T_s / 2 + C        T_r = latency + 1 /
 ```
 
 `v_h` hand speed, `v_r` arm speed, `T_r` reaction time, `T_s` stopping time, `C` margin. With the current config
-S = 0.233 m; the node logs it at startup. `latency`, `arm_speed` and `stop_time` are estimates until we measure them
-on the real arm. With the ISO 13855 hand speed of 2.0 m/s S is about 0.5 m.
+S = 0.233 m; the node logs it and S_fb at startup. `latency`, `arm_speed` and `stop_time` are estimates until we
+measure them on the real arm.
 
 The task planner (`task/allocator.py`) reads S and `slow_buffer` from this config for its interference prediction,
-so it follows any change here.
+so it follows any change here (it does not know about S_p).
 
 ## UPPAAL
 
@@ -72,6 +139,23 @@ detection may read `tracking_error` too far.
 | `E<> (stopped_once and mode == MOV)`, the arm can resume after a stop | satisfied |
 | `E<> (age >= 15 and mode == MOV and zone == CLEAR)`, no stop during a short dropout when the hand is far | satisfied |
 
+### How the velocity based supervisor relates to the model
+
+The model verifies the fixed rule. The node keeps that rule, unchanged, as the floor:
+
+- In `fallback` it runs exactly the modelled rule (same distance update, same `hand_speed * age` term, same
+  hysteresis and slow zone) with S_fb >= S. A larger S only makes the arm stop earlier and resume later, so the
+  safety query should carry over; that is an argument, not a proof, so `gen_model.py --fallback` checks S_fb in
+  the model directly (in a temporary copy, `safe_hands_v2.xml` keeps the fixed S). `check_conformance.py` drives the node without latency report and hand
+  state, i.e. in fallback, and checks it against the rule with S_fb; `--legacy` checks the fixed S.
+- SSM replaces the rule only while its preconditions hold: a valid, fresh, tight Kalman state for every seen hand and
+  measured latency inside the budget. It may let the hand closer than S, which the model does not cover; the
+  argument there is ISO 10218-2: S_p bounds how far hand and arm can close during reaction and stopping with the
+  measured speeds and latency, plus the covariance margin. As soon as a precondition fails, the next tick is back on
+  the verified rule (and stops at once if the hand is inside S_fb).
+- `monitored_stop` / `release` let the hand anywhere, but only with the arm verified at standstill and every motion
+  goal held, which is the model's `d == 0 imply mode == STP` with the arm already stopped.
+
 With a 10 cm stop distance, or with `C` 0.05 (S = 0.208 m), the safety query fails: one detection that reads a bit
 too far releases a stop and the arm stops too late. That's why `margin` is 0.075.
 
@@ -87,8 +171,8 @@ python supervisor/uppaal/check_conformance.py
 `safe_hands_v2.xml`, then runs verifyta. `--check` only compares and exits 1 if the model is out of date. Don't edit
 the model's constants by hand.
 
-`check_conformance.py` drives the real `SafetySupervisor` with a fake clock and bus: 200 runs of 30 s with a hand
-moving toward and away from the moving arm at up to `hand_speed`, tracking that drops out, flickers or goes silent,
+`check_conformance.py` drives the real `SafetySupervisor` (in fallback, see above) with a fake clock and bus: 200
+runs of 30 s with a hand moving toward and away from the moving arm at up to `hand_speed`, tracking that drops out, flickers or goes silent,
 and `arm/state` going stale now and then. Every tick it checks that zone, speed scale and stop follow the model's
 thresholds and hysteresis, that the distance matches the model's update (only a tracked message resets `age`), that
 it is never more than the true distance, and that goals are forwarded unchanged. Exit 1 on any mismatch. `--mutate`
