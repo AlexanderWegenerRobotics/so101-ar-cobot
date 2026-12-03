@@ -5,8 +5,9 @@ namespace Cobot
 {
     /// <summary>
     /// AR marker at the proposed handover point from handover/goal (base frame, placed under the WorldAnchor like
-    /// everything else). The color and label follow the supervisor mode from safety: proposed, arm moving,
-    /// reach in (monitored stop), releasing. Fallback or stale safety data shows WAIT, never REACH IN.
+    /// everything else). The color and label follow the supervisor mode from safety: arm moving (from the moment the
+    /// goal arrives), reach in (monitored stop and no safety stop), releasing. Fallback, a safety stop in monitored
+    /// stop or stale safety data shows WAIT, never REACH IN.
     /// </summary>
     public class HandoverMarker : MonoBehaviour
     {
@@ -15,7 +16,6 @@ namespace Cobot
         [SerializeField] float pointRadius = 0.012f;
         [SerializeField] float labelHeight = 0.06f;
         [SerializeField] float maxSafetyAge = 0.5f;
-        [SerializeField] Color proposedColor = new Color(0.25f, 0.55f, 1f);
         [SerializeField] Color movingColor = new Color(1f, 0.6f, 0.1f);
         [SerializeField] Color safeColor = new Color(0.2f, 0.85f, 0.35f);
         [SerializeField] Color releasingColor = new Color(0.3f, 1f, 0.9f);
@@ -37,6 +37,7 @@ namespace Cobot
         string goalId;
         Vector3 target;
         string mode;
+        bool stop = true;
         float safetyTime = float.NegativeInfinity;
 
         public HandoverMarkerState State { get; private set; } = HandoverMarkerState.Hidden;
@@ -79,6 +80,7 @@ namespace Cobot
         void OnSafety(JObject msg)
         {
             mode = (string)msg["mode"] ?? HandoverMarkerLogic.Normal;
+            stop = msg["stop"]?.Type != JTokenType.Boolean || (bool)msg["stop"];
             safetyTime = Time.unscaledTime;
         }
 
@@ -142,7 +144,7 @@ namespace Cobot
         void Update()
         {
             var age = Time.unscaledTime - safetyTime;
-            State = HandoverMarkerLogic.Evaluate(goalActive, hasTarget, mode, age, maxSafetyAge);
+            State = HandoverMarkerLogic.Evaluate(goalActive, hasTarget, mode, stop, age, maxSafetyAge);
             var visible = State != HandoverMarkerState.Hidden && anchor != null;
             if (root.gameObject.activeSelf != visible)
                 root.gameObject.SetActive(visible);
@@ -160,11 +162,6 @@ namespace Cobot
             float pulse;
             switch (State)
             {
-                case HandoverMarkerState.Proposed:
-                    color = proposedColor;
-                    text = "HANDOVER\nproposed";
-                    pulse = Pulse(2f, 0.25f);
-                    break;
                 case HandoverMarkerState.ArmMoving:
                     color = movingColor;
                     text = "ARM MOVING\nwait";

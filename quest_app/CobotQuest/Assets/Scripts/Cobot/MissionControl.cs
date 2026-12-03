@@ -118,6 +118,8 @@ namespace Cobot
                 UiKit.Surface, 3001);
             status = UiKit.Text(root, "status", new Vector2(right - 0.055f, 0.152f), 0.012f, TextAnchor.MiddleCenter,
                 Color.white, FontStyle.Bold, "OFFLINE");
+            AddButton("scenario", "SORTING", new Vector2(right - 0.055f - 0.125f, 0.152f), new Vector2(0.12f, 0.028f),
+                new Color(0.3f, 0.75f, 0.95f));
 
             trial = UiKit.Text(root, "trial", new Vector2(left, 0.11f), 0.028f, TextAnchor.MiddleLeft, Color.white,
                 FontStyle.Bold, "TRIAL -");
@@ -282,6 +284,10 @@ namespace Cobot
             robotSub.text = $"done\n{robotLeft} to go";
             humanSub.text = $"done\n{humanLeft} to go";
 
+            var scenarioButton = Find("scenario");
+            scenarioButton.label.text = online ? ScenarioSwitch.Label((string)state["scenario"]) : "SCENARIO";
+            scenarioButton.selected = online;
+
             var alpha = plan != null && plan["alpha"] != null ? (float)plan["alpha"] : -1f;
             foreach (var m in Mixes)
                 Find(m.id).selected = Mathf.Abs(alpha - m.alpha) < 0.01f;
@@ -404,6 +410,10 @@ namespace Cobot
                     break;
                 case "shuffle":
                     Send("reset_scene", mode: "new_layout");
+                    break;
+                case "scenario":
+                    if (state != null)
+                        Send("set_scenario", mode: ScenarioSwitch.Next((string)state["scenario"]));
                     break;
                 default:
                     foreach (var m in Mixes)

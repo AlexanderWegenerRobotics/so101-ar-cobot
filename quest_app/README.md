@@ -17,7 +17,7 @@ The Quest draws the MuJoCo scene in the robot base frame and follows the sim liv
 | `HandoverMarker` | Shows the proposed handover point from `handover/goal` and what to do (see Handover marker) |
 | `WristMenu` | One button above the back of your left hand (turn the back of your hand toward you): `Table` places the table in front of you. Stays with your hand, freezes while your right finger is near. Other buttons can still be added with `AddButton` |
 | `CobotWristActions` | Wires the wrist `Table` button |
-| `MissionControl` + `UiKit` | Floating panel next to the table: trial, run state, elapsed time, progress, time left and layout, cubes done by robot and you, who-does-what selector (Fast / Even / Robot max), live safety zone with hand distance, last event, and buttons Go/Stop, Reset trial, New layout. Grab the bar above it with a pinch to move it |
+| `MissionControl` + `UiKit` | Floating panel next to the table: trial, run state, elapsed time, progress, time left and layout, cubes done by robot and you, who-does-what selector (Fast / Even / Robot max), live safety zone with hand distance, last event, and buttons Go/Stop, Reset trial, New layout, and the Sorting / Handover scenario switch. Grab the bar above it with a pinch to move it |
 | `ButtonIcons` | Draws the round button images (colored disc, white ring, white icon) |
 | `HandJoints` | Small helper to read joint positions from Meta's hand tracking |
 | `WorkspaceOverlay` | Draws `arm/workspace` flat on the table: green = the arm can grasp there, orange = it can only reach there |
@@ -48,6 +48,9 @@ you place the table somewhere else, the panel moves with it. To move it, pinch t
 turns to face you while you hold it and stays where you let go.
 
 - top: run state (`RUNNING`, `PAUSED`, `RESETTING`, `DONE`, `OFFLINE`), trial number, elapsed time
+- scenario button next to the run state: shows `SORTING` or `HANDOVER` (`TaskState.scenario`); pressing it sends
+  `operator/command` `set_scenario` with the other one. The task node refuses the switch while the arm holds a cube.
+  In `HANDOVER`, point at a cube to have the robot bring it to your hand
 - progress bar: cubes sorted, estimated time left, layout
 - `ROBOT` / `YOU`: cubes each of you sorted in this trial, and how many are still planned for each
 - `WHO DOES WHAT`: `FAST` (finish as fast as possible, you do most), `EVEN`, `ROBOT MAX` (you only do what the
@@ -121,11 +124,10 @@ When the task proposes a handover, a small sphere appears at the handover point 
 
 | Marker | Mode | Meaning |
 |---|---|---|
-| blue `HANDOVER proposed`, slow pulse | `normal` | point chosen, arm not moving there yet |
-| orange `ARM MOVING wait` | `handover_approach` | arm is moving to the point, keep your hand away |
-| green `REACH IN` | `monitored_stop` | arm stopped at the point, put your hand on the cube |
+| orange `ARM MOVING wait` | `handover_approach` (or `normal` right after the goal arrives) | arm is moving to the point, keep your hand away |
+| green `REACH IN` | `monitored_stop` and `safety.stop` false | arm stopped at the point, put your hand on the cube |
 | cyan `RELEASING`, fast pulse | `release` | gripper is opening |
-| grey `WAIT` | `fallback`, unknown mode, or no `safety` for 0.5 s | arm held by the safety fallback or no safety data |
+| grey `WAIT` | `fallback`, `monitored_stop` with `safety.stop` true (arm measured moving), unknown mode, or no `safety` for 0.5 s | arm held by the safety fallback or no safety data |
 
 The marker disappears in `retreat` and when the goal ends (`active: false`). It is only guidance; the supervisor
 decides what is safe. It is placed under `WorldAnchor` like everything else, so it works the same in the VR world and

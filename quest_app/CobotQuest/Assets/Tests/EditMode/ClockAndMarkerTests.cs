@@ -61,13 +61,13 @@ namespace Cobot.Tests
 
     public class HandoverMarkerLogicTests
     {
-        static HandoverMarkerState Eval(string mode, bool active = true, double age = 0.05) =>
-            HandoverMarkerLogic.Evaluate(active, true, mode, age, 0.5);
+        static HandoverMarkerState Eval(string mode, bool active = true, double age = 0.05, bool stop = false) =>
+            HandoverMarkerLogic.Evaluate(active, true, mode, stop, age, 0.5);
 
         [Test]
         public void ModesMapToMarkerStates()
         {
-            Assert.AreEqual(HandoverMarkerState.Proposed, Eval("normal"));
+            Assert.AreEqual(HandoverMarkerState.ArmMoving, Eval("normal"));
             Assert.AreEqual(HandoverMarkerState.ArmMoving, Eval("handover_approach"));
             Assert.AreEqual(HandoverMarkerState.SafeToReach, Eval("monitored_stop"));
             Assert.AreEqual(HandoverMarkerState.Releasing, Eval("release"));
@@ -78,7 +78,7 @@ namespace Cobot.Tests
         public void InactiveOrMissingTargetHides()
         {
             Assert.AreEqual(HandoverMarkerState.Hidden, Eval("monitored_stop", active: false));
-            Assert.AreEqual(HandoverMarkerState.Hidden, HandoverMarkerLogic.Evaluate(true, false, "monitored_stop", 0.0, 0.5));
+            Assert.AreEqual(HandoverMarkerState.Hidden, HandoverMarkerLogic.Evaluate(true, false, "monitored_stop", false, 0.0, 0.5));
         }
 
         [Test]
@@ -89,6 +89,27 @@ namespace Cobot.Tests
             Assert.AreEqual(HandoverMarkerState.Hold, Eval("monitored_stop", age: double.NaN));
             Assert.AreEqual(HandoverMarkerState.Hold, Eval(null));
             Assert.AreEqual(HandoverMarkerState.Hold, Eval("something_new"));
+        }
+
+        [Test]
+        public void ReachInOnlyWithoutSafetyStop()
+        {
+            Assert.AreEqual(HandoverMarkerState.Hold, Eval("monitored_stop", stop: true));
+            Assert.AreEqual(HandoverMarkerState.SafeToReach, Eval("monitored_stop", stop: false));
+            Assert.AreEqual(HandoverMarkerState.ArmMoving, Eval("handover_approach", stop: true));
+        }
+    }
+
+    public class ScenarioSwitchTests
+    {
+        [Test]
+        public void TogglesBetweenSortingAndHandover()
+        {
+            Assert.AreEqual("handover", ScenarioSwitch.Next("sorting"));
+            Assert.AreEqual("sorting", ScenarioSwitch.Next("handover"));
+            Assert.AreEqual("handover", ScenarioSwitch.Next(null));
+            Assert.AreEqual("SORTING", ScenarioSwitch.Label(null));
+            Assert.AreEqual("HANDOVER", ScenarioSwitch.Label("handover"));
         }
     }
 }
