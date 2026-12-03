@@ -9,6 +9,7 @@ profiles:
       - node: hardware.workspace:WorkspacePublisher
       - node: sim.hand:SimHand
         params: {source: agent, side: right, agent: {deviate: 0.2}}   # sim human doing its part of the plan; "off": no hand, scripted: reaches over the cubes (supervisor tests)
+      - node: estimation.node:HandStateEstimator
       - node: task.node:TaskManager
         params: {autostart: true, alpha: 0.5, speed: 0.25}
 
@@ -22,6 +23,7 @@ profiles:
       - node: hardware.workspace:WorkspacePublisher
       - node: sim.hand:SimHand
         params: {source: agent, side: right, agent: {deviate: 0.2}}   # sim human doing its part of the plan; "off": no hand, scripted: reaches over the cubes (supervisor tests)
+      - node: estimation.node:HandStateEstimator
       - node: task.node:TaskManager
         params: {autostart: true, alpha: 0.5, speed: 0.25}
 
@@ -35,6 +37,7 @@ profiles:
       - node: hardware.workspace:WorkspacePublisher
       - node: sim.hand:SimHand
         params: {source: bus}
+      - node: estimation.node:HandStateEstimator
       - node: task.node:TaskManager
         params: {autostart: false, alpha: 0.5, speed: 0.25}   # waits for Go on the wrist menu
       - node: interfaces.quest_bridge:QuestBridge
@@ -49,6 +52,7 @@ profiles:
       - node: hardware.workspace:WorkspacePublisher
       - node: sim.hand:SimHand
         params: {source: bus}
+      - node: estimation.node:HandStateEstimator
       - node: task.node:TaskManager
         params: {autostart: false, alpha: 0.5, speed: 0.25}   # waits for Go on the wrist menu
       - node: sim.scene_stream:SceneStreamer

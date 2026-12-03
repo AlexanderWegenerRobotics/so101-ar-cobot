@@ -31,7 +31,7 @@ cobot-echo = "interfaces.echo:main"
 py-modules = ["launch"]
 
 [tool.setuptools.packages.find]
-include = ["hardware*", "interfaces*", "perception*", "sim*", "task*", "controls*", "supervisor*"]
+include = ["hardware*", "interfaces*", "perception*", "sim*", "task*", "controls*", "supervisor*", "estimation*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

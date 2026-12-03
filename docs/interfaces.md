@@ -114,6 +114,10 @@ the UPPAAL model verifies.
 Quest marker states (Task 1) map to modes: proposed = `HandoverGoal` active and mode `NORMAL`, arm moving =
 `HANDOVER_APPROACH`, safe to reach in = `MONITORED_STOP`, releasing = `RELEASE`.
 
+Implementation of the Kalman filter and the latency monitor: package `estimation/` (node
+`estimation.node:HandStateEstimator`, see `estimation/README.md`). The prediction helper for the handover point is
+`estimation.predict_hand_state(state, horizon, accel_std)`.
+
 ## Config
 
 | File / section | Loader | Used by |
