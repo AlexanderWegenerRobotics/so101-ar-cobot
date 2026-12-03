@@ -10,6 +10,9 @@ give:
   path by that scale, so a stop from full speed is a constant deceleration along the path and covers
   v * stopping_time / 2, the S_s term of the ISO formula.
 
+Planning runs inline here (`plan_in_thread` false): the lockstep harness freezes the sim clock while a node steps,
+so a plan costs no sim time and the runs stay deterministic. The real controller plans in a worker thread.
+
 Defaults come from the `ssm:` placeholders in config/supervisor.yaml, so the sim follows them when Beatrice's
 measurements replace them.
 """
@@ -50,6 +53,7 @@ class SimArmController(ArmController):
     name = "controls"
 
     def setup(self):
+        self.params.setdefault("plan_in_thread", False)
         super().setup()
         p = self.params
         ssm = load_ssm_config()

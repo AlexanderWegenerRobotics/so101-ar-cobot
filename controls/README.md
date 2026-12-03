@@ -22,6 +22,16 @@ python -m controls.demo --home       # go home
 | `demo.py` | Pick-and-place over the bus, a stand-in for the task node. |
 | `measure_stop.py` | Stop latency and stopping distance at several tool speeds (`python launch.py measure`, then `python -m controls.measure_stop`). The numbers for `latency` and `stop_time` in `config/supervisor.yaml`. |
 
+## Planning in a worker thread
+
+Planning a goal can take a while (about 240 ms for a handover approach, up to 1 s next to the base). The controller
+plans `pose`, `joints`, `home` and `retreat` goals in a worker thread with its own kinematics instance and keeps
+stepping meanwhile, so `arm/state` keeps coming at 30 Hz and the supervisor's `arm_max_age` (0.2 s) is never hit by a
+plan. While a goal is planned the arm holds its last command (`status: holding`), the safety heartbeat and stop
+handling run as before, and `accepted` is sent when the plan is ready (or `rejected` if it fails). A `stop` or a new
+goal that arrives meanwhile preempts the pending goal (`preempted`) and its plan is thrown away. One plan runs at a
+time. `plan_in_thread: false` plans inline as before (the lockstep sim uses that to stay deterministic).
+
 ## How a pose goal runs
 
 1. **IK** (damped least squares, numeric Jacobian, joint limits clamped). The tool has 5 DoF: position, `pitch`
@@ -81,7 +91,7 @@ A new goal preempts the running one (`preempted`). Status sequence: `accepted` (
 
 `safe_z` 0.08, `min_z` 0.0, `pitch_tolerance_deg` 25, `safety_timeout` 0.2, `stream_timeout` 0.2,
 `require_safety` true, `gripper_speed` 150, `gripper_settle` 0.4, `state_rate_hz` 30, `retreat_lift` (default from
-`config/handover.yaml`).
+`config/handover.yaml`), `plan_in_thread` true.
 
 ## Handover goals
 

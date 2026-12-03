@@ -5,6 +5,7 @@ arm/status. Runs the robot in position mode through make_robot(), so the same co
 SO-101. See controls/README.md.
 """
 import math
+import threading
 import time
 
 import numpy as np
@@ -30,6 +31,31 @@ def profile(segments, dt=1 / 60):
     return np.abs(v).max(axis=0), np.abs(np.diff(v, axis=0) / dt).max(axis=0)
 
 
+class PlanJob:
+    """One goal being planned, in a worker thread (or inline). `done` is set when `result` or `error` is there."""
+
+    def __init__(self, goal, q_start):
+        self.goal = goal
+        self.q_start = np.array(q_start, float)
+        self.result = None
+        self.error = None
+        self.duration = 0.0
+        self.done = threading.Event()
+
+    def run(self, plan):
+        t0 = time.perf_counter()
+        try:
+            self.result = plan(self.goal, self.q_start)
+        except Unreachable as e:
+            self.error = f"unreachable: {e}"
+        except (TypeError, KeyError, ValueError) as e:
+            self.error = f"bad goal: {e}"
+        except Exception as e:
+            self.error = f"planner error: {e!r}"
+        self.duration = time.perf_counter() - t0
+        self.done.set()
+
+
 class ArmController(Node):
     name = "controls"
     rate_hz = 60.0
@@ -42,7 +68,7 @@ class ArmController(Node):
         self.robot = make_robot(p.get("backend"), cfg=self.cfg)
         self.robot.connect()
         self.kin = SO101Kinematics(self.cfg.get("sim", {}).get("joint_map", {}))
-        self.planner = Planner(self.kin, PlannerConfig(
+        self.planner = Planner(SO101Kinematics(self.cfg.get("sim", {}).get("joint_map", {})), PlannerConfig(
             safe_z=p.get("safe_z", 0.08), min_z=p.get("min_z", 0.0),
             pitch_tolerance=math.radians(p.get("pitch_tolerance_deg", 25))))
         self.home_q = np.array(self.cfg["home_qpos"][:5], float)
@@ -57,6 +83,9 @@ class ArmController(Node):
         self.blocked_time = p.get("blocked_time", 0.5)
         self.blocked_since = None
         self.retreat_lift = p.get("retreat_lift", load_handover_config().retreat_lift)
+        self.plan_in_thread = p.get("plan_in_thread", True)
+        self.plan_lock = threading.Lock()
+        self.pending = None
 
         obs = self._read()
         self.q_cmd = self.kin.robot_to_q(obs)
@@ -112,6 +141,7 @@ class ArmController(Node):
             return
         if self.goal is not None:
             self._finish("preempted", f"by {goal.goal_id}")
+        self._drop_pending(f"by {goal.goal_id}")
         if goal.kind == "stop":
             self.grip_target = self.grip_cmd
             self._status(goal, "succeeded")
@@ -119,17 +149,45 @@ class ArmController(Node):
         if goal.kind not in ("pose", "stream", "joints", "home", "gripper", "retreat"):
             self._status(goal, "rejected", f"unknown kind {goal.kind!r}")
             return
-        t0 = time.perf_counter()
-        try:
-            traj, plan, note = self._plan(goal)
-        except Unreachable as e:
-            self._status(goal, "rejected", f"unreachable: {e}")
+        job = PlanJob(goal, self.q_cmd)
+        self.pending = job
+        self.phase = "planning"
+        if self.plan_in_thread and goal.kind not in ("stream", "gripper"):
+            threading.Thread(target=self._plan_worker, args=(job,), name=f"plan-{goal.goal_id}", daemon=True).start()
+        else:
+            with self.plan_lock:
+                job.run(self._plan)
+        self._poll_plan()
+
+    def _plan_worker(self, job):
+        with self.plan_lock:
+            job.run(self._plan)
+
+    def _drop_pending(self, reason):
+        if self.pending is not None:
+            self._status(self.pending.goal, "preempted", reason)
+            self.pending = None
+            if self.phase == "planning":
+                self.phase = "idle"
+
+    def _poll_plan(self):
+        """Start the pending goal once its plan is ready. The arm holds q_cmd while planning, so the plan's start is
+        still exact; if q_cmd moved anyway (it can't today), plan again from where the arm is."""
+        job = self.pending
+        if job is None or not job.done.is_set():
             return
-        except (TypeError, KeyError, ValueError) as e:
-            self._status(goal, "rejected", f"bad goal: {e}")
+        self.pending = None
+        goal = job.goal
+        if job.error is not None:
+            self.phase = "idle"
+            self._status(goal, "rejected", job.error)
             return
+        if not np.allclose(job.q_start, self.q_cmd, atol=1e-9):
+            self._accept(goal)
+            return
+        traj, plan, note = job.result
         self.goal, self.traj = goal, traj
-        self._log_plan(goal, traj, time.perf_counter() - t0)
+        self._log_plan(goal, traj, job.duration)
         self.announced = False
         self.phase = "stream" if goal.kind == "stream" else "move"
         if goal.kind == "stream":
@@ -140,7 +198,8 @@ class ArmController(Node):
         if plan:
             self.publish(Topic.ARM_PLAN, ArmPlan(goal.goal_id, plan))
 
-    def _plan(self, goal):
+    def _plan(self, goal, q_start):
+        """Pure: plans from q_start without touching the controller state, so it can run in a worker thread."""
         v = max(float(goal.max_speed or 0.10), 1e-3)
         note = ""
         if goal.kind == "stream":
@@ -150,19 +209,19 @@ class ArmController(Node):
                 raise ValueError("gripper goal without gripper value")
             return Trajectory([]), None, note
         if goal.kind == "retreat":
-            segs = self.planner.plan_retreat(self.q_cmd, self.retreat_lift, self.home_q, v)
+            segs = self.planner.plan_retreat(q_start, self.retreat_lift, self.home_q, v)
         elif goal.kind == "home":
-            segs = [self.planner.joint(self.q_cmd, self.home_q, v, "home")] if not np.allclose(self.q_cmd, self.home_q) else []
+            segs = [self.planner.joint(q_start, self.home_q, v, "home")] if not np.allclose(q_start, self.home_q) else []
         elif goal.kind == "joints":
-            q = self.q_cmd.copy()
+            q = q_start.copy()
             for i, j in enumerate(ARM_JOINTS):
                 if j in goal.joints:
                     q[i] = self.kin.joints.to_q(j, goal.joints[j])
             q = np.clip(q, self.kin.limits[:, 0], self.kin.limits[:, 1])
-            segs = [self.planner.joint(self.q_cmd, q, v, "joints")]
+            segs = [self.planner.joint(q_start, q, v, "joints")]
         else:
             t = goal.target
-            segs, pitch = self.planner.plan_pose(self.q_cmd, (t.pos, t.pitch, t.roll), v)
+            segs, pitch = self.planner.plan_pose(q_start, (t.pos, t.pitch, t.roll), v)
             if abs(pitch - t.pitch) > 1e-6:
                 note = f"pitch relaxed to {math.degrees(pitch):.0f} deg"
         return Trajectory(segs), self.planner.waypoints(segs) if segs else None, note
@@ -210,6 +269,7 @@ class ArmController(Node):
                 self.safety, self.safety_time = msg, now
             elif topic == Topic.ARM_COMMAND and isinstance(msg, ArmGoal):
                 self._accept(msg)
+        self._poll_plan()
         self._update_safety(now)
 
         if self.phase == "move":
@@ -241,7 +301,7 @@ class ArmController(Node):
             self.status = "stopped"
         elif self.phase in ("move", "gripper") or (self.phase == "stream" and self.stream_moving):
             self.status = "moving"
-        elif self.phase == "stream":
+        elif self.phase in ("stream", "planning"):
             self.status = "holding"
         else:
             self.status = "idle"
