@@ -32,6 +32,7 @@ profiles:
     nodes:
       - node: perception.node:ObjectPublisher
       - node: supervisor.node:SafetySupervisor
+        params: {ssm: {active_hand: right}}   # study assumption: left hand stays out of the cell, its tracking loss is ignored
       - node: controls.node:ArmController
         params: {gripper_speed: 300, gripper_settle: 0.25}
       - node: hardware.workspace:WorkspacePublisher
@@ -47,6 +48,7 @@ profiles:
     nodes:
       - node: perception.node:ObjectPublisher
       - node: supervisor.node:SafetySupervisor
+        params: {ssm: {active_hand: right}}   # study assumption: left hand stays out of the cell, its tracking loss is ignored
       - node: controls.node:ArmController
         params: {gripper_speed: 300, gripper_settle: 0.25}
       - node: hardware.workspace:WorkspacePublisher
