@@ -17,7 +17,11 @@ task allocator (Task 5) ──pointing──▶ handover point ──handover/go
 ```
 
 The motion to the handover point is a normal `arm/goal`, so safety rule 1 (controls only listens to `arm/command`)
-still holds. Controls never reads `handover/goal`.
+still holds. Controls never reads `handover/goal`. After the release the task sends `arm/goal` kind `retreat` (up by
+`retreat_lift`, then home, one motion; added in Task 5, see controls/README).
+
+Task 5 also added: `TaskState.scenario` (`sorting` / `handover`, default `sorting`) and the operator command
+`set_scenario` (`mode: sorting / handover`). In `handover`, `select_object` (pointing) means "bring me this one".
 
 ## New topics
 
