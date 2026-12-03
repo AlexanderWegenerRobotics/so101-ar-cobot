@@ -98,8 +98,10 @@ scenarios:
     tracking:
       lost:
         events:
+          - {after: proposed, delay: 1.0, duration: 0.5}       # lost while the arm approaches: fallback, recovery
           - {after: reach_start, delay: 0.15, duration: 0.4}   # hand lost while reaching in
           - {after: reach_end, delay: 0.25, duration: 0.3}     # lost during the release dwell: dwell restarts
+          - {after: released, delay: 0.2, duration: 0.3}       # lost next to the arm at the start of the retreat
     task: {node: task.node:TaskManager, params: {scenario: handover, autostart: true}}
     commands:
       - {t: 1.0, kind: select_object, tag_id: auto}

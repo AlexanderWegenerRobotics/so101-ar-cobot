@@ -300,4 +300,9 @@ def test_handover_with_all_real_nodes_goes_through_every_mode(name):
     assert row["contact_moving_s"] == 0.0
     assert sc.task.tracks[sc.task.last_robot_tag].handed
     if name == "tracking_loss":
-        assert row["fallbacks"] >= 1 and row["tracked_fraction"] < 1.0
+        assert row["tracked_fraction"] < 1.0
+        approach = [m.mode for _, m in sc.metrics.msgs[Topic.SAFETY]]
+        lost_in_approach = [i for i in range(1, len(approach))
+                            if approach[i] == "fallback" and approach[i - 1] == "handover_approach"]
+        assert lost_in_approach, "no fallback during the approach"
+        assert sc.supervisor.modes.base.value == "normal"
