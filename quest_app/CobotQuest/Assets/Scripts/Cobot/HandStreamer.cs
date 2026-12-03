@@ -10,6 +10,10 @@ namespace Cobot
         [SerializeField] float rateHz = 60f;
         [SerializeField] float pinchClosed = 0.015f;
         [SerializeField] float pinchOpen = 0.06f;
+        [SerializeField] float velocitySmoothing = 0.02f;
+        [SerializeField] float velocityMaxGap = 0.1f;
+        [SerializeField] float maxHandSpeed = 5f;
+        [SerializeField] float maxStampSkew = 1f;
 
         static readonly OVRSkeleton.BoneId[] Joints =
         {
@@ -41,16 +45,32 @@ namespace Cobot
             OVRSkeleton.BoneId.XRHand_LittleTip,
         };
 
+        const int Palm = 0;
         const int ThumbTip = 5;
         const int IndexProximal = 7;
         const int IndexTip = 10;
 
-        readonly List<(string side, OVRSkeleton skeleton, OVRHand hand)> hands = new List<(string, OVRSkeleton, OVRHand)>();
+        class TrackedHand
+        {
+            public string side;
+            public OVRSkeleton skeleton;
+            public OVRHand hand;
+            public OVRPlugin.HandState state;
+            public HandVelocityEstimator velocity;
+            public readonly Vector3[] points = new Vector3[26];
+            public Vector3 palmWorld;
+            public bool tracked;
+            public double captureStamp;
+            public double lastSentStamp = double.NaN;
+            public float lastSendTime = -1f;
+            public long seq;
+        }
+
+        readonly List<TrackedHand> hands = new List<TrackedHand>();
         readonly Dictionary<OVRSkeleton.BoneId, Transform> bones = new Dictionary<OVRSkeleton.BoneId, Transform>();
-        readonly Vector3[] points = new Vector3[26];
-        float nextSend;
         float nextSearch;
         bool warned;
+        bool warnedStamp;
 
         public int HandCount => hands.Count;
         public float LastTrackedTime { get; private set; } = -1f;
@@ -65,18 +85,33 @@ namespace Cobot
         {
             if (hands.Count < 2 && Time.unscaledTime >= nextSearch)
                 FindHands();
-            var bridge = CobotBridge.Instance;
-            if (bridge == null || !bridge.Connected || Time.unscaledTime < nextSend)
+            if (!QuestClock.Ready)
                 return;
-            nextSend = Time.unscaledTime + 1f / rateHz;
-            foreach (var (side, skeleton, hand) in hands)
-                Send(bridge, side, skeleton, hand);
+            foreach (var h in hands)
+                Sample(h);
+            var bridge = CobotBridge.Instance;
+            if (bridge == null || !bridge.Connected)
+                return;
+            var now = Time.unscaledTime;
+            var minInterval = 0.75f / rateHz;
+            foreach (var h in hands)
+            {
+                if (now - h.lastSendTime < minInterval)
+                    continue;
+                if (h.tracked && h.captureStamp == h.lastSentStamp)
+                    continue;
+                if (!h.tracked && now - h.lastSendTime < 1f / rateHz)
+                    continue;
+                Send(bridge, h);
+                h.lastSendTime = now;
+                h.lastSentStamp = h.tracked ? h.captureStamp : double.NaN;
+            }
         }
 
         void FindHands()
         {
             nextSearch = Time.unscaledTime + 1f;
-            hands.Clear();
+            var found = new List<TrackedHand>();
             foreach (var skeleton in FindObjectsByType<OVRSkeleton>(FindObjectsSortMode.None))
             {
                 var type = skeleton.GetSkeletonType();
@@ -85,9 +120,19 @@ namespace Cobot
                     side = "left";
                 else if (type == OVRSkeleton.SkeletonType.XRHandRight)
                     side = "right";
-                if (side != null)
-                    hands.Add((side, skeleton, skeleton.GetComponent<OVRHand>()));
+                if (side == null)
+                    continue;
+                var existing = hands.Find(h => h.skeleton == skeleton);
+                found.Add(existing ?? new TrackedHand
+                {
+                    side = side,
+                    skeleton = skeleton,
+                    hand = skeleton.GetComponent<OVRHand>(),
+                    velocity = new HandVelocityEstimator(),
+                });
             }
+            hands.Clear();
+            hands.AddRange(found);
             if (hands.Count == 0 && !warned && Time.unscaledTime > 5f)
             {
                 Debug.LogWarning("HandStreamer: no OVRSkeleton with an XRHand skeleton in the scene. Add the Hand Tracking building block.");
@@ -95,49 +140,111 @@ namespace Cobot
             }
         }
 
-        void Send(CobotBridge bridge, string side, OVRSkeleton skeleton, OVRHand hand)
+        void Sample(TrackedHand h)
         {
+            h.velocity.SmoothingTime = velocitySmoothing;
+            h.velocity.MaxGap = velocityMaxGap;
+            h.velocity.MaxSpeed = maxHandSpeed;
+            var skeleton = h.skeleton;
+            h.tracked = skeleton != null && skeleton.IsInitialized && skeleton.IsDataValid &&
+                        (h.hand == null || h.hand.IsTracked) && ReadJoints(h);
+            if (!h.tracked)
+            {
+                h.velocity.Reset();
+                return;
+            }
+            h.captureStamp = CaptureStamp(h);
+            h.velocity.Add(h.captureStamp, h.palmWorld.x, h.palmWorld.y, h.palmWorld.z);
+            LastTrackedTime = Time.unscaledTime;
+        }
+
+        double CaptureStamp(TrackedHand h)
+        {
+            var now = QuestClock.Now();
+            if (!QuestClock.UsesXrClock)
+                return now;
+            var side = h.side == "left" ? OVRPlugin.Hand.HandLeft : OVRPlugin.Hand.HandRight;
+            if (!OVRPlugin.GetHandState(OVRPlugin.Step.Render, side, ref h.state))
+                return now;
+            var stamp = h.state.SampleTimeStamp;
+            if (stamp > 0 && System.Math.Abs(stamp - now) < maxStampSkew)
+                return stamp;
+            if (!warnedStamp)
+            {
+                Debug.LogWarning($"HandStreamer: hand SampleTimeStamp {stamp:F4} is not on the XR clock ({now:F4}), using the frame time instead.");
+                warnedStamp = true;
+            }
+            return now;
+        }
+
+        void Send(CobotBridge bridge, TrackedHand h)
+        {
+            h.seq++;
             var msg = new JObject
             {
-                ["type"] = "HandState",
-                ["side"] = side,
+                ["type"] = "HandSample",
+                ["side"] = h.side,
                 ["source"] = "quest",
                 ["stamp"] = CobotBridge.Now(),
+                ["seq"] = h.seq,
             };
-            var tracked = skeleton != null && skeleton.IsInitialized && skeleton.IsDataValid &&
-                          (hand == null || hand.IsTracked) && ReadJoints(skeleton);
-            if (!tracked)
+            if (!h.tracked)
             {
                 msg["tracked"] = false;
                 msg["joints"] = new JArray();
+                msg["position"] = null;
+                msg["velocity"] = null;
+                msg["quest_stamp"] = QuestClock.Now();
+                msg["confidence"] = 0.0;
                 bridge.Publish(Topics.Hand, msg);
                 return;
             }
+            var points = h.points;
             var joints = new JArray();
             foreach (var p in points)
                 joints.Add(BaseFrame.ToArray(p));
             var pinch = 1f - Mathf.InverseLerp(pinchClosed, pinchOpen, Vector3.Distance(points[ThumbTip], points[IndexTip]));
             var dir = (points[IndexTip] - points[IndexProximal]).normalized;
-            LastTrackedTime = Time.unscaledTime;
             msg["tracked"] = true;
             msg["joints"] = joints;
             msg["pinch"] = System.Math.Round(pinch, 3);
             msg["ray_origin"] = BaseFrame.ToArray(points[IndexTip]);
             msg["ray_dir"] = BaseFrame.ToArray(dir);
+            msg["position"] = BaseFrame.ToArray(points[Palm]);
+            if (h.velocity.HasVelocity)
+            {
+                var world = new Vector3((float)h.velocity.Vx, (float)h.velocity.Vy, (float)h.velocity.Vz);
+                msg["velocity"] = BaseFrame.ToArray(anchor.ToBaseDirection(world));
+            }
+            else
+            {
+                msg["velocity"] = null;
+            }
+            msg["quest_stamp"] = h.captureStamp;
+            msg["confidence"] = Confidence(h.hand);
             bridge.Publish(Topics.Hand, msg);
         }
 
-        bool ReadJoints(OVRSkeleton skeleton)
+        static double Confidence(OVRHand hand)
+        {
+            if (hand == null)
+                return 1.0;
+            return hand.HandConfidence == OVRHand.TrackingConfidence.High ? 1.0 : 0.0;
+        }
+
+        bool ReadJoints(TrackedHand h)
         {
             bones.Clear();
-            foreach (var bone in skeleton.Bones)
+            foreach (var bone in h.skeleton.Bones)
                 if (bone != null && bone.Transform != null)
                     bones[bone.Id] = bone.Transform;
             for (var i = 0; i < Joints.Length; i++)
             {
                 if (!bones.TryGetValue(Joints[i], out var t))
                     return false;
-                points[i] = anchor.ToBase(t.position);
+                if (i == Palm)
+                    h.palmWorld = t.position;
+                h.points[i] = anchor.ToBase(t.position);
             }
             return true;
         }
