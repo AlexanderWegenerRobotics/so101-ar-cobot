@@ -142,6 +142,16 @@ class SimWorld:
                 mocap = self.model.body_mocapid[self.model.body(f"hand_{side}_{joint}").id]
                 self.data.mocap_pos[mocap] = hands["park"] if joints_base is None else T * joints_base[i]
 
+    def set_ssm_sphere(self, side, pos_base):
+        """Move the palm safety sphere of one hand (None parks it)."""
+        spheres = self.manifest.get("ssm_spheres")
+        if not spheres or side not in spheres["bodies"]:
+            return
+        T = self.base_from_mujoco().inverse()
+        with self.lock:
+            mocap = self.model.body_mocapid[self.model.body(spheres["bodies"][side]).id]
+            self.data.mocap_pos[mocap] = self.manifest["hands"]["park"] if pos_base is None else T * np.asarray(pos_base, float)
+
     def grasp(self, side, body_name, target_base):
         body = self.model.body(body_name)
         joint = body.jntadr[0]

@@ -46,7 +46,9 @@ ssm:
   slow_buffer: 0.10                 # m, slow down between S_p and S_p + slow_buffer
   hysteresis: 0.03                  # m
   fallback_recovery_time: 0.5       # s, conditions must be fine this long before leaving FALLBACK
-  standstill_joint_speed: 2.0       # deg/s, every joint below this counts as standstill
+  standstill_joint_speed: 2.0       # deg/s, every joint below this counts as standstill. TUNE ON THE REAL ARM: one
+                                    # STS3215 tick (~0.09 deg) per 30 Hz arm/state is ~2.6 deg/s, so 2.0 can't tell
+                                    # a tick of noise from motion (false "arm moving" stops, no standstill).
   standstill_time: 0.2              # s, standstill this long before MONITORED_STOP
   handover_position_tolerance: 0.015 # m, tool within this of the handover target for MONITORED_STOP
   gripper_open_threshold: 60        # 0..100, gripper above this means released (RELEASE -> RETREAT)

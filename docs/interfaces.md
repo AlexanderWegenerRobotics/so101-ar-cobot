@@ -17,7 +17,11 @@ task allocator (Task 5) ──pointing──▶ handover point ──handover/go
 ```
 
 The motion to the handover point is a normal `arm/goal`, so safety rule 1 (controls only listens to `arm/command`)
-still holds. Controls never reads `handover/goal`.
+still holds. Controls never reads `handover/goal`. After the release the task sends `arm/goal` kind `retreat` (up by
+`retreat_lift`, then home, one motion; added in Task 5, see controls/README).
+
+Task 5 also added: `TaskState.scenario` (`sorting` / `handover`, default `sorting`) and the operator command
+`set_scenario` (`mode: sorting / handover`). In `handover`, `select_object` (pointing) means "bring me this one".
 
 ## New topics
 
@@ -113,6 +117,10 @@ the UPPAAL model verifies.
 
 Quest marker states (Task 1) map to modes: proposed = `HandoverGoal` active and mode `NORMAL`, arm moving =
 `HANDOVER_APPROACH`, safe to reach in = `MONITORED_STOP`, releasing = `RELEASE`.
+
+Implementation of the Kalman filter and the latency monitor: package `estimation/` (node
+`estimation.node:HandStateEstimator`, see `estimation/README.md`). The prediction helper for the handover point is
+`estimation.predict_hand_state(state, horizon, accel_std)`.
 
 ## Config
 

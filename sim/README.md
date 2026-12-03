@@ -13,6 +13,7 @@ MuJoCo digital twin of the workspace: SO-101 arm on a table, two bins, AprilTag 
 | `scene_export.py` | Scene description for the Quest WorldRenderer, exports the meshes into the Unity project |
 | `scene_stream.py` | `SceneStreamer` node: publishes `sim/scene_info` and `sim/scene` |
 | `world.py` | `SimWorld`: runs physics in real time in a background thread, rendering, ground truth poses |
+| `handover/` | Lockstep sim of the whole loop for the handover and velocity based SSM work: scenarios, simulated Quest stream, arm stopping model, metrics |
 | `generated/` | Output of the scene builder (gitignored) |
 
 ## Commands
@@ -114,3 +115,44 @@ spawn ring, the out-of-reach cubes in the far ring, spacing, base plate and bins
 gives the same layout. The task node sends
 it only after driving the arm home, so the arm does not jump. Use `Reset` on the wrist (`reset_scene`), not
 `reset_world` directly.
+
+## Handover and SSM scenarios (`sim/handover/`)
+
+Runs the whole loop in MuJoCo without hardware, faster than real time and repeatable: simulated Quest hand stream ->
+(Kalman / latency nodes) -> supervisor -> controller -> arm, with a scripted or recorded operator hand.
+
+```
+python -m sim.handover.run                                     every scenario, metrics to logs/sim_handover/<time>/
+python -m sim.handover.run static_handover catch_up --seeds 0 1 2
+python -m sim.handover.run static_handover --set quest.loss_prob=0.05 --set arm.stopping_time=0.2
+mjpython -m sim.handover.run static_handover --viewer --realtime 1
+python -m sim.handover.recorder --seconds 30                   record the real Quest stream (with cobot-launch quest running)
+```
+
+Scenarios and every parameter are in `config/sim_handover.yaml`: `sorting_baseline`, `static_handover`, `catch_up`
+(the robot sorts on its own, the hand moves in parallel with the tool 0.36 m outward, inside the fixed S),
+`sudden_approach` (fast lunge at the tool) and `tracking_loss` (handover with the hand lost while reaching in and
+during the release dwell). Every scenario runs the real nodes: `estimation.node:HandStateEstimator`,
+`supervisor.node:SafetySupervisor`, `controls` (through `SimArmController`) and `task.node:TaskManager`.
+
+| File | What it does |
+|---|---|
+| `harness.py` | Event queue on a sim clock. The real nodes run unchanged: their `step` is called at their rate, `time.time` / `time.perf_counter` are patched to the sim clock, the bus is in-process (same JSON encoding) |
+| `quest_stream.py` | `HandSample`s from the true hand: 30 to 60 Hz with jitter, position noise, Quest-side velocity, hidden tracking latency, network delay with jitter and spikes, independent and burst loss (seq gaps), clock offset and drift; answers `clock/request` NTP style |
+| `hand_motion.py` | Sim operator: `still`, `handover_reach` (min-jerk reach to the marker once the supervisor reports `monitored_stop`, takes the cube on release), `parallel_pass`, `follow_arm` (palm at a fixed offset from the tool, optionally lagging), `sudden_approach`, `agent` (the sorting operator), `replay` (recorded stream); tracking loss windows; moves the MuJoCo hand and the palm sphere |
+| `arm.py` | `SimArmController`: the real `ArmController` plus command latency (delay line to the motors) and stopping time (the applied speed scale falls 1 -> 0 in `stopping_time`). Defaults from the `ssm:` placeholders |
+| `standin.py` | `HandoverStandIn` (pick, place the handover point once, approach, open on `release`, retreat) and `GoalLoop` (arm back and forth). Test doubles only (with `tests/sim_fakes.py`), tests select them explicitly |
+| `metrics.py` | The task node's own metrics row (task/metrics.py) plus sim ground truth: clearance, controller status times, time per mode, estimate error, clock offset error |
+| `run.py`, `scenarios.py`, `recorder.py` | CLI, scenario builder, Quest stream recorder |
+
+The harness only needs `module:Class` of a `Node`, so any node can be swapped per scenario or with `--set`. The
+controller plans inline in the sim (`plan_in_thread: false`): the sim clock stands still while a node steps, so a plan
+costs no sim time and runs stay deterministic. The task node writes its CSVs next to the sim output
+(`task_<scenario>_seed<n>/`).
+
+The palm safety sphere (`ssm_sphere_<side>`, radius `ssm.hand_radius`) is a mocap body in geom group 3, so it is
+not exported to the Quest; the viewer started by the harness shows group 3.
+
+The task metric definitions are in `task/README.md` (Metrics), the same code computes them in the task node and in
+the sim. The sim-only columns are in the docstring of `metrics.py`. `min_clearance_moving_m` and `contact_moving_s`
+are ground truth (palm sphere to the link capsules), only the sim has them.

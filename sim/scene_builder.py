@@ -16,6 +16,7 @@ ROBOT_CONFIG = ROOT / "config" / "robot.yaml"
 GENERATED = ROOT / "sim" / "generated"
 STICKER_HALF_THICKNESS = 0.0002
 HAND_PARK = [0.0, 0.0, -2.0]
+SSM_SPHERE_GROUP = 3
 TEXTURE_UP_DEG = 90.0
 
 
@@ -89,6 +90,18 @@ class SceneBuilder:
                 body = self.world.add_body(name=f"hand_{side}_{joint}", pos=HAND_PARK, mocap=True)
                 body.add_geom(name=f"hand_{side}_{joint}", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[radius, 0, 0],
                               rgba=h["rgba"], contype=collide, conaffinity=collide, group=1)
+        sphere = h.get("ssm_sphere")
+        if sphere:
+            radius = sphere.get("radius")
+            if radius is None:
+                from interfaces.config import load_ssm_config
+                radius = load_ssm_config().hand_radius
+            self.manifest["ssm_spheres"] = {"radius": float(radius), "group": SSM_SPHERE_GROUP,
+                                            "bodies": {side: f"ssm_sphere_{side}" for side in h["sides"]}}
+            for side in h["sides"]:
+                body = self.world.add_body(name=f"ssm_sphere_{side}", pos=HAND_PARK, mocap=True)
+                body.add_geom(name=f"ssm_sphere_{side}", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[radius, 0, 0],
+                              rgba=sphere["rgba"], contype=0, conaffinity=0, group=SSM_SPHERE_GROUP)
 
     def _add_home_key(self):
         home = [float(v) for v in self.robot_cfg["home_qpos"]]

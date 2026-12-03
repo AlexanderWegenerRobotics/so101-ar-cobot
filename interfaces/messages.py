@@ -281,6 +281,7 @@ class TaskState:
     human_route: list = field(default_factory=list)
     trial: int = 0
     trial_stats: dict = field(default_factory=dict)
+    scenario: str = "sorting"
     stamp: float = field(default_factory=now)
 
 

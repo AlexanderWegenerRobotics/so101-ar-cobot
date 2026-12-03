@@ -8,24 +8,36 @@
   then the cube goes to the human with reason robot_failed.
 - Publishes task/state at 5 Hz and on change: owner, order, why, robot feasibility, status per cube.
 
-Operator commands (operator/command): start, pause, set_mode (auto, paused, teleop), assign (tag_id, owner robot /
-human / null to clear), select_object (tag_id: robot does it next), cancel (clear all operator assignments),
-set_alpha (value), replan. See task/README.md.
+Scenarios: `sorting` (above) and `handover`. In handover the robot does nothing on its own: pointing at a cube
+(select_object) means "bring me this one". The robot picks it with the same steps, then task/handover.py takes over:
+handover point computed once from the predicted hand and locked, published as handover/goal, approach, monitored
+stop, release, retreat, all following the supervisor's mode. task/metrics.py logs both scenarios the same way.
+
+Operator commands (operator/command): start, pause, set_mode (auto, paused, teleop), set_scenario (mode sorting /
+handover), assign (tag_id, owner robot / human / null to clear), select_object (tag_id: robot does it next, or in
+handover brings it), cancel (clear all operator assignments and waiting requests), set_alpha (value), replan.
+See task/README.md.
 """
 import math
 import time
 
 import numpy as np
 
+from interfaces.config import load_handover_config
 from interfaces.messages import (ArmGoal, ObjectTask, OperatorCommand, TaskState, TeleopTarget, Topic, ToolTarget)
 from interfaces.node import Node
 from interfaces.transforms import quat_to_matrix
 from task.allocator import HUMAN, ROBOT, Agent, Allocator, AllocatorConfig, Job
+from task.handover import HOLD_REASONS, HandoverMachine, Phase, handover_point, predict_hand, tool_target
+from task.metrics import RunMetrics
 from task.trials import TrialLog
 from task.objects import load_objects, target_bin
 
 GRIPPER_OPEN = 60.0
 GRIPPER_CLOSED = 0.0
+SORTING = "sorting"
+HANDOVER = "handover"
+SCENARIOS = (SORTING, HANDOVER)
 
 
 def cube_grasp(pos, quat, pan_axis):
@@ -54,6 +66,7 @@ class CubeTrack:
         self.in_bin_raw = False
         self.in_bin_since = 0.0
         self.last_move = 0.0
+        self.handed = False
 
 
 class RobotJob:
@@ -71,17 +84,19 @@ class RobotJob:
         self.grasp_pos = None
         self.drop_pos = None
         self.goal_reason = ""
+        self.handed = False
+        self.asked_hand = False
 
     @property
     def holding(self):
-        return self.step in ("check_grasp", "carry", "release")
+        return self.step in ("check_grasp", "carry", "release") or (self.step == "handover" and not self.handed)
 
 
 class TaskManager(Node):
     name = "task"
     rate_hz = 20.0
     subscribe = [Topic.OBJECTS, Topic.ARM_STATUS, Topic.ARM_STATE, Topic.OPERATOR_COMMAND, Topic.OPERATOR_TELEOP,
-                 Topic.HAND, Topic.SAFETY]
+                 Topic.HAND, Topic.HAND_STATE, Topic.SAFETY]
 
     def setup(self):
         from controls.kinematics import SO101Kinematics
@@ -137,7 +152,22 @@ class TaskManager(Node):
         self.idle_home_delay = p.get("idle_home_delay", 1.0)
         self.trials = TrialLog(self.log, self.allocator.cfg.alpha)
         self.trial_pending = True
-        self.log.info(f"task manager up, mode {self.mode}, alpha {self.allocator.cfg.alpha}")
+        self.scenario = p.get("scenario", SORTING)
+        if self.scenario not in SCENARIOS:
+            raise ValueError(f"unknown scenario {self.scenario!r}, use one of {SCENARIOS}")
+        self.handover_cfg = load_handover_config(p.get("handover"))
+        self.hand_wait = p.get("hand_wait", 3.0)
+        self.hand_max_age = p.get("hand_max_age", 0.5)
+        self.hand_state = {}
+        self.safety_mode = "normal"
+        self.sent = {}
+        self.held = {}
+        self.handover = HandoverMachine(self._goal, lambda g: self.publish(Topic.HANDOVER_GOAL, g), self._say,
+                                        speed=p.get("handover_speed", 0.15), propose_time=p.get("propose_time", 0.5),
+                                        release_timeout=p.get("release_timeout", 20.0),
+                                        gripper_open=p.get("handover_gripper_open", 90.0))
+        self.metrics = RunMetrics(self.log, p.get("metrics_dir"))
+        self.log.info(f"task manager up, scenario {self.scenario}, mode {self.mode}, alpha {self.allocator.cfg.alpha}")
 
     @staticmethod
     def _grasp_ring():
@@ -154,9 +184,33 @@ class TaskManager(Node):
     def _goal(self, kind, target=None, gripper=None, speed=None):
         self._ids += 1
         gid = f"task-{self._ids}"
-        self.publish(Topic.ARM_GOAL, ArmGoal(gid, kind, target=target, gripper=gripper,
-                                             max_speed=speed or self.speed, source="task"))
+        goal = ArmGoal(gid, kind, target=target, gripper=gripper, max_speed=speed or self.speed, source="task")
+        self.sent[gid] = goal
+        while len(self.sent) > 32:
+            self.sent.pop(next(iter(self.sent)))
+        if kind == "stop":
+            self.held.clear()
+        self.publish(Topic.ARM_GOAL, goal)
         return gid
+
+    def _on_hold(self, msg):
+        """The supervisor held an arm goal because it is in monitored_stop / release (only stop and opening the
+        gripper pass there). Not a failure: the approach goal counts as arrived (the machine handles that), any other
+        goal is sent again, with the same id, once the supervisor has left those modes. A later stop drops it."""
+        if msg.goal_id == self.handover.goal_id and self.handover.phase == Phase.APPROACH:
+            self.handover.on_status(msg.goal_id, msg.status, msg.reason)
+            return
+        goal = self.sent.get(msg.goal_id)
+        if goal is not None:
+            self.held[msg.goal_id] = goal
+            self.log.info(f"goal {msg.goal_id} ({goal.kind}) held by the supervisor in {msg.reason}, resending later")
+
+    def _resend_held(self):
+        if not self.held or self.safety_mode in HOLD_REASONS:
+            return
+        held, self.held = self.held, {}
+        for goal in held.values():
+            self.publish(Topic.ARM_GOAL, goal)
 
     def _say(self, text, level="info"):
         self.message = text
@@ -172,7 +226,7 @@ class TaskManager(Node):
                 self.bin_pos[o.tag_id] = np.asarray(o.pose.pos, float)
         for tag, tr in self.tracks.items():
             o = self.objects.get(tag)
-            if o is None:
+            if o is None or tr.handed:
                 continue
             new_pos = np.asarray(o.pose.pos, float)
             if tr.pos is None or np.linalg.norm(new_pos - tr.pos) > 0.002:
@@ -192,6 +246,7 @@ class TaskManager(Node):
                         else "human"
                     tr.status = "done"
                     self.trials.done(tag, who)
+                    self.metrics.cube_done(who)
                     self._event(f"tag {tag} in {tr.bin.name} ({who})")
                 continue
             if tr.status == "done":
@@ -280,14 +335,18 @@ class TaskManager(Node):
             jobs.append(Job(tag, tuple(tr.pos), tuple(b), robot_ok=ok, robot_reason=reason,
                             lock=tr.lock, robot_first=tr.robot_first))
             tr.planned_pos = tr.pos.copy()
+        self.reasons = reasons
+        if self.scenario == HANDOVER:
+            self.plan = None
+            self.changed = True
+            return
         robot = self._robot_agent()
         human = self._human_agent()
-        self.reasons = reasons
         if not jobs and robot.busy_tag is None and human.busy_tag is None:
             self.plan = None
             if self.mode == "auto" and self.message != "all cubes sorted":
                 self._say("all cubes sorted")
-                self.trials.finish()
+                self._finish_trial(True)
             return
         try:
             self.plan_time = time.time()
@@ -336,8 +395,11 @@ class TaskManager(Node):
     def _go_home_when_idle(self):
         """Nothing left for the robot (all its cubes done, or the plan gives it none): drive home once, so it is
         out of the way and starts the next cube from the same pose."""
-        robot_left = self.plan is not None and any(
-            self.tracks[t].status == "pending" for t in self.plan.sequence(ROBOT))
+        if self.scenario == HANDOVER:
+            robot_left = bool(self.handover.queue)
+        else:
+            robot_left = self.plan is not None and any(
+                self.tracks[t].status == "pending" for t in self.plan.sequence(ROBOT))
         now = time.time()
         if robot_left or self.at_home or self.home_goal is not None:
             self.idle_since = None
@@ -350,6 +412,9 @@ class TaskManager(Node):
             self.idle_since = None
 
     def _start_next_job(self):
+        if self.scenario == HANDOVER:
+            self._start_handover_job()
+            return
         if self.plan is None:
             return
         now = time.time()
@@ -366,6 +431,7 @@ class TaskManager(Node):
         self.home_goal = None
         tr.status = "robot_active"
         tr.robot_first = False
+        self.metrics.job_started(time.time(), tag)
         self.log.info(f"robot starts tag {tag} (estimate {self.job.estimate:.1f} s)")
         self._begin_step("approach")
         self.changed = True
@@ -393,6 +459,12 @@ class TaskManager(Node):
             j.goal_id = self._goal("gripper", gripper=GRIPPER_OPEN)
         elif step == "check_place":
             j.goal_id = None
+        elif step == "handover":
+            j.goal_id = None
+            if self.handover.phase == Phase.PICK:
+                self.handover.grasped(j.step_started)
+            else:
+                self.handover.resume(j.step_started)
         self.changed = True
 
     def _drop_spot(self, bin_tag):
@@ -409,6 +481,9 @@ class TaskManager(Node):
     def _step_job(self):
         j = self.job
         tr = self.tracks[j.tag]
+        if j.step == "handover":
+            self._step_handover()
+            return
         st = j.goal_status
         if st in ("failed", "rejected"):
             self._fail_job(f"{j.step} {st}: {j.goal_reason}", count="blocked" not in (j.goal_reason or ""))
@@ -430,7 +505,8 @@ class TaskManager(Node):
             if g is None or g < self.gripper_empty:
                 self._fail_job(f"missed the grasp (gripper at {g:.0f})" if g is not None else "no gripper reading")
                 return
-            self._begin_step("carry")
+            self._begin_step("handover" if self.scenario == HANDOVER and self.handover.phase == Phase.PICK
+                             else "carry")
             return
         if j.step == "check_place":
             if time.time() - j.step_started < 0.5:
@@ -438,7 +514,9 @@ class TaskManager(Node):
             if self._in_bin(j.tag, tr.bin.tag_id):
                 tr.status = "done"
                 took = time.time() - j.started
-                self.log.info(f"robot finished tag {j.tag} in {took:.1f} s (estimate {j.estimate:.1f} s)")
+                self.log.info(f"robot finished tag {j.tag} in {took:.1f} s"
+                              + (f" (estimate {j.estimate:.1f} s)" if j.estimate else ""))
+                self.metrics.job_ended(time.time(), j.tag, "placed")
                 self.last_robot_tag = j.tag
                 self.job = None
                 self._event(f"robot placed tag {tr.cube.tag_id}")
@@ -468,6 +546,9 @@ class TaskManager(Node):
         tr = self.tracks[j.tag]
         tr.failures += 1 if count else 0
         self.trials.count("robot_failures")
+        self.metrics.count("robot_failures")
+        self.metrics.job_ended(time.time(), j.tag, f"failed: {reason}")
+        self._release_request(j.tag, give_up=tr.failures >= self.max_failures, reason=reason)
         tr.status = "pending"
         self._goal("gripper", gripper=GRIPPER_OPEN)
         self.job = None
@@ -483,6 +564,8 @@ class TaskManager(Node):
             return
         self._goal("stop")
         tr = self.tracks[j.tag]
+        self.metrics.job_ended(time.time(), j.tag, f"aborted: {reason}")
+        self._release_request(j.tag, give_up=True, reason=reason)
         if tr.status == "robot_active":
             tr.status = "pending"
         if j.holding:
@@ -491,6 +574,222 @@ class TaskManager(Node):
         self._say(f"robot stopped tag {j.tag}: {reason}")
         self.dirty = reason
 
+    # ----- handover
+
+    def _arm_q(self):
+        if self.arm_state is None:
+            return self.home_q.copy()
+        try:
+            return self.kin.robot_to_q(self.arm_state.joints)
+        except KeyError:
+            return self.home_q.copy()
+
+    def _handover_hand(self, now):
+        """(palm position, velocity, age, side) of the hand to hand over to: the filtered hand/state if valid and
+        fresh, else the raw Quest sample. Right hand first."""
+        for source in (self.hand_state, self.hand):
+            best = None
+            for side, (msg, t) in source.items():
+                if now - t > self.hand_max_age:
+                    continue
+                if source is self.hand_state:
+                    if not msg.valid or msg.position is None:
+                        continue
+                    cand = (np.asarray(msg.position, float), msg.velocity, max(now - msg.stamp, 0.0), side)
+                else:
+                    p = msg.position if msg.position is not None else (msg.joints[0] if msg.joints else None)
+                    if not msg.tracked or p is None:
+                        continue
+                    cand = (np.asarray(p, float), msg.velocity, now - t, side)
+                if best is None or side == "right":
+                    best = cand
+            if best is not None:
+                return best
+        return None
+
+    def _place_handover(self, now):
+        """Compute the handover point once (predicted palm, standoff toward the robot, clamped into the reachable
+        region, IK checked) and lock it. False while waiting for a hand. The path itself is planned by controls; if
+        it rejects the goal, the machine cancels and the cube goes into its bin."""
+        from controls.planner import Unreachable
+        j, h, cfg = self.job, self.handover, self.handover_cfg
+        hand = self._handover_hand(now)
+        if hand is None:
+            if now - h.since < self.hand_wait:
+                if not j.asked_hand:
+                    j.asked_hand = True
+                    self._say(f"holding tag {j.tag}, show me your hand")
+                return False
+            pos, vel, age, side = self.human_rest, None, 0.0, None
+            self._say("no hand seen, offering the cube at the default spot", "warning")
+        else:
+            pos, vel, age, side = hand
+        predicted = predict_hand(pos, vel, age, cfg.predict_horizon)
+        point = handover_point(predicted, self.pan_axis, cfg.standoff)
+        q = self._arm_q()
+        try:
+            p, pitch = self.planner.handover_pose(point, cfg.pitch, 0.0, q, cfg.reachable_region)
+        except Unreachable as e:
+            self._handover_cancelled(h.cancel(f"no reachable handover point ({e})")[1])
+            return False
+        goal = h.locate(tool_target(p, pitch, 0.0), now, side)
+        self.log.info(f"handover point for tag {j.tag}: palm {np.round(pos, 3).tolist()} predicted "
+                      f"{np.round(predicted, 3).tolist()} -> {goal.target.pos} pitch {math.degrees(pitch):.0f} deg"
+                      + ("" if side else " (default spot)"))
+        self.changed = True
+        return True
+
+    def _step_handover(self):
+        j, h = self.job, self.handover
+        tr = self.tracks[j.tag]
+        now = time.time()
+        if h.needs_point and not self._place_handover(now):
+            return
+        if h.phase == Phase.APPROACH and h.goal_id is not None and h.goal_status in (None, "accepted", "running"):
+            reason = self._holding_problem(tr)
+            if reason:
+                self._goal("stop")
+                h.abort(drop=False)
+                self._fail_job(f"lost the cube on the way to the handover: {reason}")
+                return
+        ev = h.step(now, self.safety_mode)
+        if ev == "stopped":
+            self.metrics.handover_stopped(now, j.tag)
+            self.changed = True
+        elif ev == "released":
+            j.handed = tr.handed = True
+            tr.status = "done"
+            self.trials.done(j.tag, "robot")
+            self.metrics.cube_done("robot")
+            self.metrics.released(now, j.tag)
+            self._event(f"handed tag {j.tag} over")
+        elif ev == "done":
+            self.log.info(f"handover of tag {j.tag} done in {now - j.started:.1f} s")
+            self.metrics.job_ended(now, j.tag, "handed over")
+            self.last_robot_tag = j.tag
+            self.job = None
+            self.at_home = True
+            self.changed = True
+        elif isinstance(ev, tuple):
+            self._handover_cancelled(ev[1])
+
+    def _handover_cancelled(self, reason):
+        """The cube is still in the gripper: put it into its bin like in sorting instead."""
+        j = self.job
+        self.metrics.handover_cancelled(time.time(), j.tag, reason)
+        if self.tracks[j.tag].bin.tag_id in self.bin_pos:
+            self._say(f"putting tag {j.tag} into its bin instead")
+            self._begin_step("carry")
+        else:
+            self._fail_job(f"handover cancelled: {reason}")
+
+    def _release_request(self, tag, give_up, reason):
+        """A handover job failed or was aborted: retry the request later, or give it up."""
+        h = self.handover
+        if self.scenario != HANDOVER or h.tag != tag:
+            return
+        if h.phase == Phase.PICK:
+            h.pick_failed(give_up)
+        elif h.phase in (Phase.APPROACH, Phase.MONITORED_STOP, Phase.RELEASE, Phase.RETREAT):
+            h.abort(drop=True)
+            give_up = True
+        else:
+            return
+        if give_up:
+            self.metrics.request_dropped(time.time(), tag, reason)
+
+    def _start_handover_job(self):
+        h = self.handover
+        if h.phase != Phase.SELECT:
+            return
+        now = time.time()
+        tag = h.tag
+        tr = self.tracks[tag]
+        ok, reason = self._robot_ok(tr)
+        if tr.status != "pending" or not ok:
+            why = reason.replace("_", " ") if not ok else tr.status.replace("_", " ")
+            h.drop(tag)
+            self.metrics.request_dropped(now, tag, why)
+            self._say(f"cannot bring tag {tag} any more: {why}", "warning")
+            return
+        if now - tr.last_move < self.settle_time:
+            return
+        h.begin_pick(now)
+        self.job = RobotJob(tag, now, 0.0)
+        self.at_home = False
+        self.home_goal = None
+        tr.status = "robot_active"
+        self.metrics.job_started(now, tag)
+        self.log.info(f"robot fetches tag {tag} for the human")
+        self._begin_step("approach")
+
+    def _request_handover(self, tag):
+        tr = self.tracks.get(tag)
+        if tr is None:
+            self._say(f"unknown tag {tag}", "warning")
+            return
+        ok, reason = self._robot_ok(tr)
+        if not ok:
+            self._say(f"the robot cannot bring tag {tag}: {reason.replace('_', ' ')}")
+            return
+        if tr.status != "pending":
+            self._say(f"tag {tag} is {tr.status.replace('_', ' ')}, nothing to bring")
+            return
+        if tag in self.handover.queue:
+            self._say(f"tag {tag} is already requested")
+            return
+        idx = self.handover.request(tag)
+        self.metrics.requested(time.time(), tag)
+        self._say(f"bringing tag {tag}" + ("" if idx == 0 else f" after {idx} other request(s)"))
+
+    def _drop_waiting_requests(self, reason):
+        h = self.handover
+        waiting = h.queue[1:] if h.phase not in (Phase.IDLE, Phase.SELECT) else list(h.queue)
+        for tag in waiting:
+            h.drop(tag)
+            self.metrics.request_dropped(time.time(), tag, reason)
+
+    def _set_scenario(self, name):
+        if name not in SCENARIOS:
+            self._say(f"unknown scenario {name!r}", "warning")
+            return
+        if name == self.scenario:
+            return
+        if self.job is not None and self.job.holding:
+            self._say(f"the robot holds tag {self.job.tag}, reset or let it finish before switching", "warning")
+            return
+        if self.job is not None:
+            self._abort_job("scenario switch")
+        self.handover.clear()
+        self._finish_trial(False)
+        self.trials.next_trial()
+        self.scenario = name
+        self.trial_pending = True
+        self._say(f"scenario {name}")
+        self.dirty = f"scenario {name}"
+
+    def _finish_trial(self, completed):
+        if completed:
+            self.trials.finish()
+        else:
+            self.trials.abort()
+        self.metrics.finish(time.time(), completed)
+
+    def _human_waiting(self):
+        if self.scenario == HANDOVER:
+            return bool(self.metrics.waiting_for())
+        open_cubes = any(tr.status != "done" for tr in self.tracks.values())
+        busy = any(tr.status == "human_active" for tr in self.tracks.values())
+        return open_cubes and not busy and self.human_next is None
+
+    def _check_handover_trial_done(self):
+        if not self.metrics.running or self.job is not None or self.handover.queue or not hasattr(self, "reasons"):
+            return
+        left = [t for t, tr in self.tracks.items() if tr.status == "pending" and self.reasons.get(t, (False,))[0]]
+        if not left:
+            self._say("all cubes handed over")
+            self._finish_trial(True)
+
     # ----- operator
 
     def _command(self, cmd):
@@ -498,6 +797,10 @@ class TaskManager(Node):
         if k in ("start", "pause") or (k == "set_mode" and cmd.mode):
             mode = {"start": "auto", "pause": "paused"}.get(k, cmd.mode)
             self._set_mode(mode)
+        elif k == "set_scenario":
+            self._set_scenario(cmd.mode)
+        elif k == "select_object" and self.scenario == HANDOVER:
+            self._request_handover(cmd.tag_id)
         elif k in ("assign", "select_object"):
             tr = self.tracks.get(cmd.tag_id)
             if tr is None:
@@ -533,6 +836,8 @@ class TaskManager(Node):
         elif k == "cancel":
             for tr in self.tracks.values():
                 tr.lock, tr.robot_first = None, False
+            if self.scenario == HANDOVER:
+                self._drop_waiting_requests("operator cancel")
             self._say("operator assignments cleared")
             self.dirty = "operator cancel"
         elif k == "set_alpha" and cmd.value is not None:
@@ -553,7 +858,10 @@ class TaskManager(Node):
         then wait paused for Go. The arm is never teleported, and every trial starts from the same state."""
         if self.mode == "resetting":
             return
-        self.trials.abort()
+        if self.job is not None:
+            self.metrics.job_ended(time.time(), self.job.tag, "reset")
+        self._finish_trial(False)
+        self.handover.clear()
         if self.job is not None:
             self._goal("stop")
             self.job = None
@@ -575,6 +883,7 @@ class TaskManager(Node):
             tr.status, tr.failures, tr.lock, tr.robot_first = "pending", 0, None, False
             tr.reach, tr.reach_pos, tr.planned_pos = None, None, None
             tr.in_bin_raw, tr.in_bin_since = False, 0.0
+            tr.handed = False
         self.last_robot_tag = None
         self.mode = "paused"
         self.trials.next_trial()
@@ -650,10 +959,16 @@ class TaskManager(Node):
                 self.arm_state = msg
             elif topic == Topic.SAFETY:
                 self.trials.safety(msg, robot_busy=self.job is not None)
+                self.metrics.safety(time.time(), msg, arm_busy=self.job is not None)
+                self.safety_mode = msg.mode
             elif topic == Topic.ARM_STATUS:
+                if msg.status == "rejected" and msg.reason in HOLD_REASONS:
+                    self._on_hold(msg)
+                    continue
                 if msg.goal_id == self.reset_goal and msg.status in ("succeeded", "failed", "rejected", "preempted"):
                     self._reset_arm_done(msg.status, msg.reason)
                     self.at_home = msg.status == "succeeded"
+                self.handover.on_status(msg.goal_id, msg.status, msg.reason)
                 if msg.goal_id == self.home_goal and msg.status in ("succeeded", "failed", "rejected", "preempted"):
                     self.home_goal = None
                     self.at_home = msg.status == "succeeded"
@@ -666,11 +981,14 @@ class TaskManager(Node):
                 self._command(msg)
             elif topic == Topic.OPERATOR_TELEOP and isinstance(msg, TeleopTarget):
                 self._teleop(msg)
+            elif topic == Topic.HAND_STATE:
+                self.hand_state[msg.side] = (msg, time.time())
             elif topic == Topic.HAND:
                 first = msg.side not in self.hand
                 self.hand[msg.side] = (msg, time.time())
                 if first and msg.tracked:
                     self.dirty = f"{msg.side} hand appeared"
+        self._resend_held()
         if not self.bin_pos:
             return
         if self.reset_world_at is not None and time.time() - self.reset_world_at > 1.0:
@@ -678,9 +996,13 @@ class TaskManager(Node):
         if self.dirty:
             why, self.dirty = self.dirty, None
             self._replan(why)
-        if self.mode == "auto" and self.trial_pending and self.plan is not None:
+        if self.mode == "auto" and self.trial_pending and (self.plan is not None or self.scenario == HANDOVER):
             self.trial_pending = False
-            self.trials.start(self.allocator.cfg.alpha, self.plan.makespan)
+            self.trials.start(self.allocator.cfg.alpha, self.plan.makespan if self.plan is not None else None)
+            self.metrics.start(time.time(), self.scenario, self.allocator.cfg.alpha, self.trials.layout)
+        self.metrics.tick(time.time(), self.job is not None, self._human_waiting())
+        if self.mode == "auto" and self.scenario == HANDOVER:
+            self._check_handover_trial_done()
         if self.mode == "auto":
             if self.job is not None:
                 self._step_job()
@@ -707,6 +1029,8 @@ class TaskManager(Node):
                 owner, order, why = HUMAN, 0, "in progress"
             elif tr.status == "done":
                 owner, order, why = "", 0, ""
+            elif self.scenario == HANDOVER and tag in self.handover.queue:
+                owner, order, why = ROBOT, self.handover.queue.index(tag), "requested"
             elif a is not None:
                 busy = self.job is not None if a.owner == ROBOT else \
                     any(t.status == "human_active" for t in self.tracks.values())
@@ -746,8 +1070,9 @@ class TaskManager(Node):
         self.publish(Topic.TASK_STATE, TaskState(
             mode=self.mode, objects=objs, active_tag_id=self.job.tag if self.job else None,
             human_next_tag_id=human_next[0] if human_next else None,
-            robot_step=self.job.step if self.job else
+            robot_step=(f"handover_{self.handover.phase.value}" if self.job and self.job.step == "handover" else
+                        self.job.step) if self.job else
             "homing" if (self.home_goal is not None or self.reset_goal is not None) else "",
             plan=plan, message=self.message,
             human_route=[[round(float(p[0]), 3), round(float(p[1]), 3)] for p in route], trial=self.trials.trial,
-            trial_stats=self.trials.snapshot()))
+            trial_stats=self.trials.snapshot(), scenario=self.scenario))

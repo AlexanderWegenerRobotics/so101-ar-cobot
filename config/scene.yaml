@@ -69,3 +69,6 @@ hands:
   joint_radius: 0.009
   tip_radius: 0.008
   collide: true
+  ssm_sphere:              # palm sphere the SSM supervisor uses (mocap, no collision, geom group 3, hidden from the Quest)
+    radius: null           # null: ssm.hand_radius from config/supervisor.yaml
+    rgba: [1.0, 0.55, 0.1, 0.25]

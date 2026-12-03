@@ -25,6 +25,8 @@ namespace Cobot
 
         readonly ConcurrentQueue<(string topic, JObject msg)> inbox = new ConcurrentQueue<(string, JObject)>();
         readonly ConcurrentQueue<string> outbox = new ConcurrentQueue<string>();
+        readonly ConcurrentQueue<(JToken seq, JToken pcSend, double questRecv)> clockReplies =
+            new ConcurrentQueue<(JToken, JToken, double)>();
         readonly Dictionary<string, List<Action<JObject>>> handlers = new Dictionary<string, List<Action<JObject>>>();
         readonly Dictionary<string, JObject> coalesced = new Dictionary<string, JObject>();
         readonly List<(string topic, JObject msg)> ordered = new List<(string, JObject)>();
@@ -90,6 +92,7 @@ namespace Cobot
 
         void Update()
         {
+            QuestClock.Calibrate();
             coalesced.Clear();
             ordered.Clear();
             while (inbox.TryDequeue(out var item))
@@ -135,12 +138,19 @@ namespace Cobot
                         throw new SocketException((int)SocketError.TimedOut);
                     var stream = client.GetStream();
                     while (outbox.TryDequeue(out _)) { }
+                    while (clockReplies.TryDequeue(out _)) { }
                     pending.Clear();
                     connected = true;
                     status = $"connected to {host}:{port}";
                     while (running)
                     {
                         var idle = true;
+                        while (clockReplies.TryDequeue(out var reply))
+                        {
+                            var bytes = ClockReplyBytes(reply.seq, reply.pcSend, reply.questRecv);
+                            stream.Write(bytes, 0, bytes.Length);
+                            idle = false;
+                        }
                         while (outbox.TryDequeue(out var line))
                         {
                             var bytes = Encoding.UTF8.GetBytes(line + "\n");
@@ -150,14 +160,15 @@ namespace Cobot
                         if (client.Client.Poll(0, SelectMode.SelectRead))
                         {
                             var n = stream.Read(buffer, 0, buffer.Length);
+                            var received = QuestClock.Now();
                             if (n == 0)
                                 break;
                             pending.Append(Encoding.UTF8.GetString(buffer, 0, n));
-                            ParseLines(pending);
+                            ParseLines(pending, received);
                             idle = false;
                         }
                         if (idle)
-                            Thread.Sleep(1);
+                            client.Client.Poll(1000, SelectMode.SelectRead);
                     }
                 }
                 catch (Exception e)
@@ -175,7 +186,7 @@ namespace Cobot
             status = "stopped";
         }
 
-        void ParseLines(StringBuilder pending)
+        void ParseLines(StringBuilder pending, double received)
         {
             var text = pending.ToString();
             var start = 0;
@@ -189,13 +200,35 @@ namespace Cobot
                 try
                 {
                     var packet = JObject.Parse(line);
-                    inbox.Enqueue(((string)packet["topic"], (JObject)packet["msg"]));
+                    var topic = (string)packet["topic"];
+                    var msg = (JObject)packet["msg"];
+                    if (topic == Topics.ClockRequest)
+                    {
+                        if (QuestClock.Ready && msg != null)
+                            clockReplies.Enqueue((msg["seq"], msg["pc_send"], received));
+                        continue;
+                    }
+                    inbox.Enqueue((topic, msg));
                 }
                 catch (JsonException)
                 {
                 }
             }
             pending.Remove(0, start);
+        }
+
+        static byte[] ClockReplyBytes(JToken seq, JToken pcSend, double questRecv)
+        {
+            var msg = new JObject
+            {
+                ["type"] = "ClockSyncReply",
+                ["seq"] = seq?.DeepClone(),
+                ["pc_send"] = pcSend?.DeepClone(),
+                ["quest_recv"] = questRecv,
+            };
+            msg["quest_send"] = QuestClock.Now();
+            var packet = new JObject { ["topic"] = Topics.ClockReply, ["msg"] = msg };
+            return Encoding.UTF8.GetBytes(packet.ToString(Formatting.None) + "\n");
         }
     }
 }
