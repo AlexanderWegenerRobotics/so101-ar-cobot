@@ -31,6 +31,7 @@ class ModeSupervisor(SafetySupervisor):
         self.joint_speed = None
         self.still_since = None
         self.near_since = None
+        self.slow = self.S + self.slow_buffer
 
     def _set(self, mode):
         if mode != self.mode:

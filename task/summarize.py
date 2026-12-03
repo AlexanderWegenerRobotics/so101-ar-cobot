@@ -15,11 +15,12 @@ from task.metrics import RUNS
 TRIAL_COLUMNS = [("duration_s", "task completion time [s]"), ("arm_idle_s", "arm idle [s]"),
                  ("arm_idle_frac", "arm idle fraction"), ("human_wait_s", "human wait [s]"),
                  ("slowdowns", "slowdowns"), ("slowdown_s", "slowdown time [s]"), ("stops", "stops"),
-                 ("stop_s", "stop time [s]"), ("robot_cubes", "robot cubes"), ("human_cubes", "human cubes"),
+                 ("stop_s", "stop time [s]"), ("fallbacks", "fallbacks"),
+                 ("fallback_s", "fallback time [s]"), ("robot_cubes", "robot cubes"), ("human_cubes", "human cubes"),
                  ("handovers", "handovers"), ("handovers_cancelled", "handovers cancelled")]
 EVENT_KINDS = [("handover", "handover (arm stopped -> released) [s]"),
                ("request_to_release", "request -> released [s]"), ("robot_job", "robot job [s]"),
-               ("slowdown", "slowdown [s]"), ("stop", "stop [s]")]
+               ("slowdown", "slowdown [s]"), ("stop", "stop [s]"), ("fallback", "fallback [s]")]
 
 
 def latest_run(root=RUNS):

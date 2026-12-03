@@ -204,9 +204,9 @@ def stop_distance(stopping_time, command_latency):
     stop_at = 4.2
     cfg = scenario_config("catch_up", {
         "duration": 6.0, "hand.motion": {"kind": "still", "pos": [0.9, 0.0, 0.2]}, "perception": False,
-        "supervisor": {"node": "tests.sim_fakes:ScriptedSafety", "params": {"stop_at": stop_at}},
-        "task.params.start": 0.2, "task.params.dwell": 0.3,
-        "task.params.poses": [[0.22, 0.15, 0.12], [0.22, -0.15, 0.12]], "task.params.speed": 0.2,
+        "supervisor": {"node": "tests.sim_fakes:ScriptedSafety", "params": {"stop_at": stop_at}}, "estimator": [],
+        "task": {"node": "sim.handover.standin:GoalLoop", "params": {
+            "start": 0.2, "dwell": 0.3, "poses": [[0.22, 0.15, 0.12], [0.22, -0.15, 0.12]], "speed": 0.2}},
         "arm.stopping_time": stopping_time, "arm.command_latency": command_latency})
     sc = Scenario(cfg)
     positions = []
@@ -230,7 +230,9 @@ def test_arm_stopping_time_and_command_latency_set_the_stopping_distance():
     assert d_late - d_fast == pytest.approx(v2 * 0.08, rel=0.3)
 
 
-MODES = {"supervisor": {"node": "tests.sim_fakes:ModeSupervisor"}, "hand.motion.rest": [0.85, 0.10, 0.15]}
+STANDIN = {"node": "sim.handover.standin:HandoverStandIn", "params": {"timeout": 15.0}}
+MODES = {"supervisor": {"node": "tests.sim_fakes:ModeSupervisor"}, "estimator": [], "task": STANDIN,
+         "hand.motion.rest": [0.85, 0.10, 0.15]}
 
 
 def test_static_handover_runs_end_to_end_with_handover_modes():
@@ -256,7 +258,9 @@ def test_tracking_loss_restarts_the_release_dwell():
 
 
 def test_legacy_supervisor_cannot_finish_the_handover():
-    row = Scenario(scenario_config("static_handover", {"duration": 25.0})).run()
+    row = Scenario(scenario_config("static_handover", {
+        "duration": 25.0, "estimator": [], "task": STANDIN,
+        "supervisor": {"node": "supervisor.node:SafetySupervisor", "params": {"ssm": {"enabled": False}}}})).run()
     assert row["completed"] == 0 and row["stops"] >= 1
 
 
@@ -273,3 +277,27 @@ def test_operator_commands_are_scheduled_with_auto_tag():
 
 def test_decode_helper_is_used_for_recordings():
     assert decode({"type": "HandSample", "side": "right", "tracked": False}).side == "right"
+
+
+def mode_sequence(sc):
+    seq = []
+    for _, m in sc.metrics.msgs[Topic.SAFETY]:
+        if m.mode != "fallback" and (not seq or seq[-1] != m.mode):
+            seq.append(m.mode)
+    return seq
+
+
+@pytest.mark.parametrize("name", ["static_handover", "tracking_loss"])
+def test_handover_with_all_real_nodes_goes_through_every_mode(name):
+    sc = Scenario(scenario_config(name))
+    assert sc.task.__class__.__name__ == "TaskManager"
+    row = sc.run()
+    assert row["completed"] == 1, row
+    seq = mode_sequence(sc)
+    i = seq.index("handover_approach")
+    assert seq[i:i + 5] == ["handover_approach", "monitored_stop", "release", "retreat", "normal"], seq
+    assert row["handovers"] == 1 and row["handovers_cancelled"] == 0
+    assert row["contact_moving_s"] == 0.0
+    assert sc.task.tracks[sc.task.last_robot_tag].handed
+    if name == "tracking_loss":
+        assert row["fallbacks"] >= 1 and row["tracked_fraction"] < 1.0

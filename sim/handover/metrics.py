@@ -1,27 +1,22 @@
-"""Metrics for one sim run: the Task 5 numbers (arm idle time, human wait time, task completion time, supervisor
-slowdowns and stops, handover duration) computed from the bus traffic, plus ground truth safety numbers only the sim
-has (true hand-arm clearance while the arm moves) and how good the hand estimate and latency numbers were.
+"""Metrics for one sim run.
 
-Everything is measured over the task window [start, end]: start = first operator command (or 0), end = task
-completion (or the end of the run).
+The task metrics (completion time, arm idle, human wait, slowdowns, stops, fallback time, handover duration, request
+to release) have one definition and one implementation: task/metrics.py, documented in task/README.md (Metrics).
+With the real task node in the pipeline, the row is the task node's own `RunMetrics` row, read at the scenario's end
+event (`task_row`). With a stand-in task (test doubles, GoalLoop) only the interventions are computed, from the bus,
+with the same `SafetyEpisodes` code (arm counted busy throughout when there is no task/state).
 
-Definitions (seconds unless named otherwise):
-  task_time_s        start to completion (sorting: every cube done; handover: handover goal cleared after release)
-  arm_idle_s         arm/state status idle inside the window
-  arm_stopped_s      arm/state status stopped (safety stop) inside the window
-  human_wait_s       the sim person is idle because of the robot (handover: request until the reach is allowed;
-                     sorting: nothing to do while human cubes are still pending)
-  slowdowns, slow_s  episodes with 0 < speed_scale < 1 and no stop, and their total time
-  stops, stop_s      episodes with stop = true, and their total time
-  fallback_s         SafetyState.fallback true
-  mode_<m>_s         time per supervisor mode
-  handover_wait_s    request to MONITORED_STOP (cube ready to take)
-  handover_duration_s  handover goal published to gripper open (release)
-  handover_total_s   request to handover goal cleared
-  reach_to_release_s hand at the handover point to gripper open (dwell + gripper)
+Sim only (ground truth or sim bookkeeping), seconds unless named otherwise:
+  window_s           first operator command (or 0) to the scenario's end event (sorting: every cube done;
+                     handover: handover goal cleared after release)
+  arm_status_<s>_s   arm/state status idle / stopped / moving inside the window (the controller's view)
+  mode_<m>_s         time per supervisor mode inside the window
+  reach_to_release_s hand at the handover point to gripper open (dwell + gripper), from the sim hand's events
   min_clearance_m    true palm sphere to arm link capsules, minus hand_radius and link_radius
   min_clearance_moving_m  the same, only while the arm moves (any joint above standstill_joint_speed)
   contact_moving_s   time with clearance < 0 while the arm moves (should be 0)
+  est_rmse_mm, est_valid_fraction, clock_offset_err_ms, budget_exceeded_fraction, comm_*_ms, hand_*  estimator and
+                     stream quality
 """
 import csv
 import math
@@ -30,7 +25,8 @@ from collections import defaultdict
 import numpy as np
 
 from controls.kinematics import ARM_JOINTS
-from interfaces.messages import ArmState, HandState, LatencyReport, Topic
+from interfaces.messages import ArmState, HandState, LatencyReport, TaskState, Topic
+from task.metrics import METRIC_FIELDS, SafetyEpisodes, episode_totals
 
 ARM_BODIES = ["upper_arm", "lower_arm", "wrist", "gripper", "moving_jaw_so101_v1"]
 TOOL_SITE = "gripperframe"
@@ -138,40 +134,46 @@ class MetricsCollector:
         cmds = self.msgs[Topic.OPERATOR_COMMAND]
         return (cmds[0][0] if cmds else 0.0), end_t
 
-    def summary(self, end_t, completed, end_reason):
+    def busy_timeline(self):
+        """[(t, robot has a job)] from task/state, or None without a task node."""
+        states = [(t, m.active_tag_id is not None) for t, m in self.msgs[Topic.TASK_STATE] if isinstance(m, TaskState)]
+        return states or None
+
+    def interventions(self, start, end):
+        """Slowdowns, stops and fallback from the recorded SafetyStates, with the task metrics' own code."""
+        events = []
+        eps = SafetyEpisodes(lambda kind, a, b, note: events.append({"kind": kind, "duration_s": b - a}))
+        busy = self.busy_timeline()
+        times = [t for t, _ in busy] if busy else []
+        for t, msg in self.msgs[Topic.SAFETY]:
+            if t > end:
+                break
+            i = int(np.searchsorted(times, t, side="right")) - 1 if busy else 0
+            arm_busy = busy[i][1] if busy and i >= 0 else busy is None
+            eps.feed(max(t, start), msg, arm_busy and t >= start)
+        eps.close(end)
+        return episode_totals(events)
+
+    def summary(self, end_t, completed, end_reason, task_row=None):
         start, end = self.window(end_t)
         ev = self.driver.events
         safety = self.msgs[Topic.SAFETY]
         arm = self.msgs[Topic.ARM_STATE]
         out = {"completed": int(bool(completed)), "end_reason": end_reason, "sim_time_s": round(self.h.now, 2),
-               "task_time_s": round(end - start, 2)}
+               "window_s": round(end - start, 2)}
+        if task_row:
+            out.update({k: task_row.get(k, "") for k in METRIC_FIELDS})
+        else:
+            out.update(self.interventions(start, end))
         for status in ("idle", "stopped", "moving"):
             _, s = episodes(arm, start, end, lambda m, st=status: isinstance(m, ArmState) and m.status == st)
-            out[f"arm_{status}_s"] = round(s, 2)
-        out["human_wait_s"] = round(self.driver.wait_time(start, end), 2)
-        n, s = episodes(safety, start, end, lambda m: (not m.stop) and m.speed_scale < 0.999)
-        out["slowdowns"], out["slow_s"] = n, round(s, 2)
-        n, s = episodes(safety, start, end, lambda m: m.stop)
-        out["stops"], out["stop_s"] = n, round(s, 2)
-        _, s = episodes(safety, start, end, lambda m: m.fallback)
-        out["fallback_s"] = round(s, 2)
+            out[f"arm_status_{status}_s"] = round(s, 2)
         for mode in ("normal", "handover_approach", "monitored_stop", "release", "retreat", "fallback"):
             _, s = episodes(safety, start, end, lambda m, md=mode: m.mode == md)
             out[f"mode_{mode}_s"] = round(s, 2)
-        request = ev.get("request")
-        goal_t = self.first(Topic.HANDOVER_GOAL, lambda m: m.active)
-        ms_t = self.first(Topic.SAFETY, lambda m: m.mode == "monitored_stop", after=goal_t or 0.0) \
-            if goal_t is not None else None
         released = ev.get("released")
-        cleared = self.first(Topic.HANDOVER_GOAL, lambda m: not m.active, after=goal_t or 0.0) \
-            if goal_t is not None else None
-
-        def span(a, b):
-            return round(b - a, 2) if a is not None and b is not None else ""
-        out["handover_wait_s"] = span(request, ms_t)
-        out["handover_duration_s"] = span(goal_t, released)
-        out["handover_total_s"] = span(request, cleared)
-        out["reach_to_release_s"] = span(ev.get("reach_end"), released)
+        out["reach_to_release_s"] = round(released - ev["reach_end"], 2) \
+            if released is not None and ev.get("reach_end") is not None else ""
         out["min_clearance_m"] = round(self.min_clearance, 4) if math.isfinite(self.min_clearance) else ""
         out["min_clearance_moving_m"] = round(self.min_clearance_moving, 4) \
             if math.isfinite(self.min_clearance_moving) else ""

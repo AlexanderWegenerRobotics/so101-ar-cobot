@@ -204,6 +204,29 @@ class ParallelPass(HandMotion):
         return self.pos
 
 
+class FollowArm(HandMotion):
+    """Catch-up case with any task: the palm stays `offset` (base frame) from the true tool position and follows it
+    `lag` seconds late, so it moves in parallel with every arm motion, trails while the arm accelerates and catches
+    up when it slows down. It starts at that spot (no approach from a rest position), so the hand never heads at the
+    arm: a velocity based supervisor should not stop the arm, a pure distance one does when the offset is inside S."""
+
+    def __init__(self, offset=(0.36, 0.0, 0.02), lag=0.25, min_z=0.03):
+        self.offset = np.asarray(offset, float)
+        self.lag = float(lag)
+        self.min_z = float(min_z)
+        self.history = deque()
+        self.pos = None
+
+    def update(self, t, ctx):
+        self.history.append((t, ctx.tool_pos().copy()))
+        while len(self.history) > 1 and self.history[1][0] <= t - self.lag:
+            self.history.popleft()
+        p = self.history[0][1] + self.offset
+        p[2] = max(p[2], self.min_z)
+        self.pos = p
+        return self.pos
+
+
 class SuddenApproach(HandMotion):
     """At each time in `times`, the hand lunges from where it is towards the tool at `peak_speed`, stops
     `stop_short` before where the tool was when it started, holds, and pulls back to rest."""
@@ -329,7 +352,7 @@ def load_recording(path, side="right"):
     return t[order], np.asarray(points, float)[order], np.asarray(valid)[order]
 
 
-MOTIONS = {"still": Still, "handover_reach": HandoverReach, "parallel_pass": ParallelPass,
+MOTIONS = {"still": Still, "handover_reach": HandoverReach, "parallel_pass": ParallelPass, "follow_arm": FollowArm,
            "sudden_approach": SuddenApproach, "agent": AgentMotion, "replay": Replay}
 
 

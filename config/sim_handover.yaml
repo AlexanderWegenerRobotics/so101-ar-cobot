@@ -38,7 +38,7 @@ defaults:
     side: right
     yaw_deg: 180.0        # fingers point at the robot
     rate_hz: 200.0
-    motion: {kind: still, pos: [0.55, 0.10, 0.12]}   # still | handover_reach | parallel_pass | sudden_approach | agent | replay
+    motion: {kind: still, pos: [0.55, 0.10, 0.12]}   # still | handover_reach | parallel_pass | follow_arm | sudden_approach | agent | replay
 
   tracking:               # windows when the Quest loses the hand / reports low confidence
     lost: {}
@@ -53,11 +53,10 @@ defaults:
 
   perception: true        # perception.node:ObjectPublisher on ground truth
 
-  # Everything between the Quest stream and the arm. Swap in the Task 2 / 3 / 5 nodes here as they land, e.g.
-  #   estimator: [{node: <module>:<HandStateEstimator>}, {node: <module>:<LatencyMonitor>}]
-  #   supervisor: {node: supervisor.node:SafetySupervisor, params: {...}}
-  #   task: {node: task.node:TaskManager, params: {scenario: handover, ...}}
-  estimator: []
+  # Everything between the Quest stream and the arm: the real nodes (Task 2 estimator and latency monitor, Task 3
+  # supervisor, Task 5 task node). The stand-ins in sim/handover/standin.py (HandoverStandIn, GoalLoop) and
+  # tests/sim_fakes.py (ModeSupervisor, ScriptedSafety) are test doubles only; tests select them explicitly.
+  estimator: [{node: estimation.node:HandStateEstimator, params: {log: false}}]
   supervisor: {node: supervisor.node:SafetySupervisor, params: {}}
   task: null
 
@@ -76,23 +75,20 @@ scenarios:
     end: handover_done
     hand: {motion: {kind: handover_reach, rest: [0.72, 0.10, 0.15], trigger: monitored_stop, reaction_time: 0.3,
                     peak_speed: 0.8, reach_offset: [0.02, 0.0, -0.01]}}
-    task: {node: sim.handover.standin:HandoverStandIn, params: {timeout: 15.0}}
+    task: {node: task.node:TaskManager, params: {scenario: handover, autostart: true}}
     commands:
       - {t: 1.0, kind: select_object, tag_id: auto}
 
-  catch_up:
-    duration: 25.0
-    hand: {motion: {kind: parallel_pass, rest: [0.70, 0.0, 0.14], offset: [0.33, 0.0, 0.02], speed_factor: 1.2,
-                    behind: 0.06, skip: 1, linger: 0.5}}
-    task: {node: sim.handover.standin:GoalLoop,
-           params: {poses: [[0.22, 0.15, 0.12], [0.22, -0.15, 0.12]], speed: 0.2, dwell: 1.5, start: 1.0}}
+  catch_up:                # the robot sorts on its own (alpha 1), the hand moves in parallel with the tool, 0.36 m
+    duration: 30.0          # outward (inside the fixed S: the legacy supervisor stops the arm the whole run)
+    hand: {motion: {kind: follow_arm, offset: [0.36, 0.0, 0.02], lag: 0.0}}
+    task: {node: task.node:TaskManager, params: {autostart: true, alpha: 1.0, speed: 0.25}}
 
   sudden_approach:
-    duration: 20.0
-    hand: {motion: {kind: sudden_approach, rest: [0.70, 0.0, 0.15], times: [4.0, 11.0], peak_speed: 1.6,
+    duration: 25.0
+    hand: {motion: {kind: sudden_approach, rest: [0.70, 0.0, 0.15], times: [6.0, 14.0], peak_speed: 1.6,
                     stop_short: 0.05, hold: 0.8}}
-    task: {node: sim.handover.standin:GoalLoop,
-           params: {poses: [[0.22, 0.15, 0.12], [0.22, -0.15, 0.12]], speed: 0.25, dwell: 0.5, start: 1.0}}
+    task: {node: task.node:TaskManager, params: {autostart: true, alpha: 1.0, speed: 0.25}}
 
   tracking_loss:
     duration: 45.0
@@ -104,6 +100,6 @@ scenarios:
         events:
           - {after: reach_start, delay: 0.15, duration: 0.4}   # hand lost while reaching in
           - {after: reach_end, delay: 0.25, duration: 0.3}     # lost during the release dwell: dwell restarts
-    task: {node: sim.handover.standin:HandoverStandIn, params: {timeout: 15.0}}
+    task: {node: task.node:TaskManager, params: {scenario: handover, autostart: true}}
     commands:
       - {t: 1.0, kind: select_object, tag_id: auto}

@@ -59,7 +59,7 @@ K = human_speed_fallback (2.0 m/s); if that gives more than far_distance, K = hu
 and at least far_distance. T_r at the latency budget, v_r_max = arm_speed, Z_d_fb = human_position_uncertainty.
 ```
 
-With the current config S_fb = 0.638 m. The supervisor starts in fallback (no latency report yet).
+With the current config (latency budget 0.12 s) S_fb = 0.680 m. The supervisor starts in fallback (no latency report yet).
 
 ### The fixed rule
 

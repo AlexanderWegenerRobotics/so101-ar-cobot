@@ -125,6 +125,7 @@ class Scenario:
         self.sorting_done_t = None
         self.handover_active = False
         self.handover_cleared_t = None
+        self.task_row = None
         for c in cfg.get("commands") or []:
             self._schedule(c)
 
@@ -148,7 +149,18 @@ class Scenario:
         end = self.cfg["end"]
         t_end = self.sorting_done_t if end == "sorting_done" else self.handover_cleared_t \
             if end == "handover_done" else None
+        if t_end is not None and self.task_row is None:
+            self.task_row = self._task_row(True)
         return t_end is not None and self.h.now >= t_end + self.cfg.get("end_settle", 1.0)
+
+    def _task_row(self, completed):
+        """The real task node's own metrics row (task/metrics.py) at this moment, None for a stand-in task."""
+        metrics = getattr(self.task, "metrics", None)
+        if metrics is None or not hasattr(metrics, "snapshot"):
+            return None
+        if not metrics.running:
+            return metrics.last_row
+        return metrics.snapshot(self.h.clock.time(), completed)
 
     def run(self):
         stopped = [False]
@@ -172,9 +184,10 @@ class Scenario:
         else:
             done_t, completed, reason = None, True, "duration"
         end_t = done_t if done_t is not None else self.h.now
+        task_row = self.task_row if done_t is not None else self._task_row(completed)
         summary = {"scenario": self.cfg["name"], "seed": self.cfg.get("seed", 0),
                    "supervisor": self.cfg["supervisor"]["node"],
-                   **self.metrics.summary(end_t, completed, reason)}
+                   **self.metrics.summary(end_t, completed, reason, task_row)}
         return summary
 
 

@@ -19,8 +19,9 @@ import yaml
 from sim.handover.metrics import write_rows
 from sim.handover.scenarios import ROOT, Scenario, parse_value, scenario_config, scenario_names
 
-SHOWN = ["scenario", "seed", "completed", "task_time_s", "arm_idle_s", "human_wait_s", "slowdowns", "slow_s", "stops",
-         "stop_s", "handover_duration_s", "min_clearance_moving_m", "contact_moving_s"]
+SHOWN = ["scenario", "seed", "completed", "duration_s", "arm_idle_s", "human_wait_s", "slowdowns", "slowdown_s", "stops",
+         "stop_s", "fallbacks", "fallback_s", "handover_mean_s", "request_to_release_mean_s", "min_clearance_moving_m",
+         "contact_moving_s"]
 
 
 def parse_sets(items):
@@ -42,6 +43,8 @@ def table(rows, keys):
 def run_one(name, seed, overrides, out, viewer=False, realtime=0.0, timeseries=True):
     cfg = scenario_config(name, {**overrides, "seed": seed})
     tag = f"{name}_seed{seed}"
+    if cfg.get("task") and cfg["task"]["node"] == "task.node:TaskManager":
+        cfg["task"]["params"] = {**(cfg["task"].get("params") or {}), "metrics_dir": str(out / f"task_{tag}")}
     (out / f"config_{tag}.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
     wall = time.monotonic()
     sc = Scenario(cfg, viewer=viewer, realtime=realtime)

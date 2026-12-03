@@ -133,17 +133,29 @@ tick early) is sent again with the same id once the supervisor has left those mo
 
 ## Metrics
 
-`task/metrics.py`, one directory per task node start: `logs/runs/<YYYYmmdd_HHMMSS>/trials.csv` (one row per
-trial: scenario, completion time, arm idle time and fraction, human wait, robot/human cubes, requests, handovers,
-handover mean/max, request to release, slowdowns and stops with their time) and `events.csv` (every robot job,
-handover, request, slowdown and stop with start, end, duration).
+This section is the one place the metric definitions live; `task/metrics.py` is the one implementation. The sim
+(`python -m sim.handover.run`) puts the task node's own row into its `metrics.csv` and only adds sim ground truth
+(see `sim/handover/metrics.py`), so sorting and handover numbers from the real setup and from the sim compare
+directly.
 
-- arm idle: no robot job (going home counts as idle)
-- human wait: sorting: no cube in hand and none suggested while cubes are still open; handover: a request is open
-  and its cube not released yet
-- slowdown / stop: `speed_scale < 1` / `stop` while the robot has a job; the monitored stop at the handover point is
-  not counted
-- handover duration: arm at standstill at the point -> gripper open
+`task/metrics.py`, one directory per task node start: `logs/runs/<YYYYmmdd_HHMMSS>/trials.csv` (one row per
+trial) and `events.csv` (every robot job, handover, request, slowdown, stop and fallback with start, end, duration,
+and the supervisor's reason at the start of the episode). All times in seconds, inside a trial (Go to done):
+
+| Column | Definition |
+|---|---|
+| `duration_s` | task completion time: Go -> all done (or the trial end) |
+| `arm_idle_s`, `arm_idle_frac` | the robot has no job (going home counts as idle) |
+| `human_wait_s` | sorting: no cube in hand and none suggested while cubes are still open. Handover: a request is open and its cube is not ready to take yet (pointing -> the supervisor's monitored stop at the handover point); the reach and the release dwell are the human's own time |
+| `slowdowns`, `slowdown_s` | episodes with `speed_scale < 1` (and no stop), SSM or the fixed rule, while the robot has a job |
+| `stops`, `stop_s` | episodes with `stop` true, SSM or the fixed rule, while the robot has a job |
+| `fallbacks`, `fallback_s` | episodes with `SafetyState.fallback` true while the robot has a job, counted on their own (whatever the fallback did to the speed), never as slowdowns or stops |
+| `handovers`, `handover_mean_s`, `handover_max_s` | arm stands at the handover point (monitored stop) -> gripper open |
+| `request_to_release_mean_s` | pointing -> gripper open |
+| `requests`, `handovers_cancelled`, `robot_cubes`, `human_cubes`, `robot_jobs`, `robot_failures` | counts |
+
+The monitored stop at the handover point (modes `monitored_stop` and `release`) is part of the handover, not an
+intervention. Stops while SSM holds the retreat next to the hand that just took the cube are stops.
 
 ```
 python -m task.summarize                 # newest run, completed trials, per scenario mean +- std
