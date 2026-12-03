@@ -1,0 +1,109 @@
+# Sim scenarios for the handover and velocity based SSM work (Task 6). Run with
+#   python -m sim.handover.run                    every scenario
+#   python -m sim.handover.run static_handover --set quest.latency_min=0.05
+# Each scenario is `defaults` deep-merged with its own section (hand.motion, tracking, estimator, supervisor and task
+# are replaced as a whole), then with --set overrides.
+
+defaults:
+  duration: 60.0          # s sim time, the run stops earlier when `end` is reached
+  end: duration           # sorting_done | handover_done | duration
+  end_settle: 1.0         # s to keep running after the end event (arm homing)
+  seed: 0                 # Quest noise, loss, random tracking loss, sim operator choices
+  layout_seed: null       # cube layout (null: the seed in config/scene.yaml)
+  hand_collide: none      # none | cubes | all: what the hand spheres push (all: the arm too, the mocap hand shoves it)
+
+  quest:                  # simulated Quest stream (sim/handover/quest_stream.py)
+    rate_hz: 60.0         # 30 to 60
+    rate_jitter: 0.05     # frame interval std as a fraction of the period
+    tracking_latency: 0.03  # s, Quest pipeline delay, not visible in the stamps (keep equal to hand_tracking.yaml)
+    pos_noise_std: 0.004  # m, white noise per frame
+    pos_bias_std: 0.0     # m, slowly wandering bias (correlation time bias_time)
+    bias_time: 2.0
+    vel_smoothing: 0.5    # EMA weight of the old velocity on the Quest side
+    latency_min: 0.008    # s, one way network delay = latency_min + exponential(latency_jitter)
+    latency_jitter: 0.006
+    spike_rate: 0.0       # latency spikes per second
+    spike_extra: 0.08     # s added during a spike
+    spike_duration: 0.3
+    loss_prob: 0.0        # independent frame loss
+    burst_prob: 0.0       # chance per frame to start a loss burst
+    burst_len: 5.0        # mean burst length in frames
+    in_order: true        # TCP: frames never overtake each other
+    clock_offset: 12.345  # s, quest clock - pc clock
+    clock_drift_ppm: 0.0
+    clock_reply_proc: 0.0005
+    uplink_share: 0.5     # share of the round trip on the way to the Quest (0.5 symmetric)
+
+  hand:
+    side: right
+    yaw_deg: 180.0        # fingers point at the robot
+    rate_hz: 200.0
+    motion: {kind: still, pos: [0.55, 0.10, 0.12]}   # still | handover_reach | parallel_pass | sudden_approach | agent | replay
+
+  tracking:               # windows when the Quest loses the hand / reports low confidence
+    lost: {}
+    low_confidence: {}
+
+  arm:                    # sim.handover.arm:SimArmController params (controls.node.ArmController + stopping model)
+    command_latency: null # s, null: ssm.command_latency (placeholder until measured)
+    stopping_time: null   # s, null: ssm.stopping_time
+    resume_time: null     # s, null: same as stopping_time
+    gripper_speed: 300
+    gripper_settle: 0.25
+
+  perception: true        # perception.node:ObjectPublisher on ground truth
+
+  # Everything between the Quest stream and the arm. Swap in the Task 2 / 3 / 5 nodes here as they land, e.g.
+  #   estimator: [{node: <module>:<HandStateEstimator>}, {node: <module>:<LatencyMonitor>}]
+  #   supervisor: {node: supervisor.node:SafetySupervisor, params: {...}}
+  #   task: {node: task.node:TaskManager, params: {scenario: handover, ...}}
+  estimator: []
+  supervisor: {node: supervisor.node:SafetySupervisor, params: {}}
+  task: null
+
+  commands: []            # operator/command messages: {t: s, kind: ..., tag_id: auto | int, ...}
+
+scenarios:
+  sorting_baseline:
+    duration: 300.0
+    end: sorting_done
+    hand_collide: cubes
+    hand: {motion: {kind: agent, rest: [0.70, 0.12, 0.12], deviate: 0.2}}
+    task: {node: task.node:TaskManager, params: {autostart: true, alpha: 0.5, speed: 0.25}}
+
+  static_handover:
+    duration: 45.0
+    end: handover_done
+    hand: {motion: {kind: handover_reach, rest: [0.72, 0.10, 0.15], trigger: monitored_stop, reaction_time: 0.3,
+                    peak_speed: 0.8, reach_offset: [0.02, 0.0, -0.01]}}
+    task: {node: sim.handover.standin:HandoverStandIn, params: {timeout: 15.0}}
+    commands:
+      - {t: 1.0, kind: select_object, tag_id: auto}
+
+  catch_up:
+    duration: 25.0
+    hand: {motion: {kind: parallel_pass, rest: [0.70, 0.0, 0.14], offset: [0.33, 0.0, 0.02], speed_factor: 1.2,
+                    behind: 0.06, skip: 1, linger: 0.5}}
+    task: {node: sim.handover.standin:GoalLoop,
+           params: {poses: [[0.22, 0.15, 0.12], [0.22, -0.15, 0.12]], speed: 0.2, dwell: 1.5, start: 1.0}}
+
+  sudden_approach:
+    duration: 20.0
+    hand: {motion: {kind: sudden_approach, rest: [0.70, 0.0, 0.15], times: [4.0, 11.0], peak_speed: 1.6,
+                    stop_short: 0.05, hold: 0.8}}
+    task: {node: sim.handover.standin:GoalLoop,
+           params: {poses: [[0.22, 0.15, 0.12], [0.22, -0.15, 0.12]], speed: 0.25, dwell: 0.5, start: 1.0}}
+
+  tracking_loss:
+    duration: 45.0
+    end: handover_done
+    hand: {motion: {kind: handover_reach, rest: [0.72, 0.10, 0.15], trigger: monitored_stop, reaction_time: 0.3,
+                    peak_speed: 0.8, reach_offset: [0.02, 0.0, -0.01]}}
+    tracking:
+      lost:
+        events:
+          - {after: reach_start, delay: 0.15, duration: 0.4}   # hand lost while reaching in
+          - {after: reach_end, delay: 0.25, duration: 0.3}     # lost during the release dwell: dwell restarts
+    task: {node: sim.handover.standin:HandoverStandIn, params: {timeout: 15.0}}
+    commands:
+      - {t: 1.0, kind: select_object, tag_id: auto}
