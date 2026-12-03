@@ -328,3 +328,17 @@ def test_cube_gone_without_a_hand_near_is_still_lost(node):
     assert n.job is None
     assert n.tracks[11].failures == 1 and not n.tracks[11].handed
     assert "lost the cube at the handover point" in n.message
+
+
+def test_switching_to_handover_while_paused_does_not_crash(tmp_path, monkeypatch):
+    cubes = {11: Cube(11, "red", "cube", "red", 0.03, 0.05, True, "")}
+    bins = {1: Bin(1, "red bin", "red"), 2: Bin(2, "blue bin", "blue")}
+    monkeypatch.setattr(node_mod, "load_objects", lambda: (cubes, bins))
+    n = node_mod.TaskManager(autostart=False, metrics_dir=str(tmp_path / "run"))
+    n.pub, n.sub = Pub(), Sub()
+    n.setup()
+    pump(n, (Topic.OBJECTS, objects()))
+    assert not n.metrics.running
+    pump(n, (Topic.OPERATOR_COMMAND, OperatorCommand(kind="set_scenario", mode="handover")))
+    pump(n)
+    assert n.scenario == "handover" and n.metrics.waiting_for() == []

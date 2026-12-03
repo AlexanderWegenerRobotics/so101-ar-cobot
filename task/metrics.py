@@ -207,7 +207,10 @@ class RunMetrics:
         self._close(("request", tag), t, "request_cancelled", tag, reason)
 
     def waiting_for(self):
-        """Tags with an open request whose cube is not ready to take yet (the human wait in the handover scenario)."""
+        """Tags with an open request whose cube is not ready to take yet (the human wait in the handover scenario).
+        Empty while no trial runs (e.g. switching to handover while paused)."""
+        if not self.running:
+            return []
         return [k[1] for k in self.open if isinstance(k, tuple) and k[0] == "request" and k[1] not in self.ready]
 
     def _closed_events(self, t, note="trial ended"):
