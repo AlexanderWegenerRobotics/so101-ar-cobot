@@ -108,6 +108,7 @@ class SafetySupervisor(Node):
         self.hands = {}
         self.hand_states = {}
         self.seen = set()
+        self.raw_recv = None
         self.latency = None
         self.latency_time = None
         self.zone = "clear"
@@ -239,9 +240,12 @@ class SafetySupervisor(Node):
                 goals.append(msg)
             elif topic == Topic.ARM_STATE and isinstance(msg, ArmState):
                 self.on_arm_state(msg, now)
-            elif topic == Topic.HAND and isinstance(msg, HandSample) and msg.tracked and msg.joints:
-                self.hands[msg.side] = (np.asarray(msg.joints, float), now)
-                self.seen.add(msg.side)
+            elif topic == Topic.HAND and isinstance(msg, HandSample):
+                if msg.recv_stamp is not None:
+                    self.raw_recv = msg.recv_stamp if self.raw_recv is None else max(self.raw_recv, msg.recv_stamp)
+                if msg.tracked and msg.joints:
+                    self.hands[msg.side] = (np.asarray(msg.joints, float), now)
+                    self.seen.add(msg.side)
             elif topic == Topic.HAND_STATE and isinstance(msg, HandState):
                 self.hand_states[msg.side] = (msg, now)
                 if msg.valid:
@@ -309,8 +313,7 @@ class SafetySupervisor(Node):
                 else:
                     scale, zone = 1.0, "clear"
         if hand_stamp is None:
-            stamps = [s.recv_stamp for s, _ in self.hand_states.values() if s.recv_stamp is not None]
-            hand_stamp = max(stamps) if stamps else None
+            hand_stamp = self.newest_input()
         self.stopped = zone == "stop"
         if zone != self.zone:
             held = now - self.zone_since
@@ -327,6 +330,14 @@ class SafetySupervisor(Node):
             mode=mode.value, protective_distance=None if s_p is None else round(float(s_p), 4),
             closing_speed=None if closing is None else round(float(closing), 4),
             fallback=fallback, hand_stamp=hand_stamp, stamp=now))
+
+    def newest_input(self):
+        """Bridge receive time of the newest hand data this output accounts for, in any mode (raw samples included, so
+        processing latency is measured in FALLBACK and while tracking is lost too)."""
+        stamps = [s.recv_stamp for s, _ in self.hand_states.values() if s.recv_stamp is not None]
+        if self.raw_recv is not None:
+            stamps.append(self.raw_recv)
+        return max(stamps) if stamps else None
 
     def passes_stop(self, goal):
         if goal.kind == "stop":

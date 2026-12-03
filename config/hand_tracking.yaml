@@ -18,8 +18,13 @@ kalman:
   init_pos_std: 0.05      # m
   init_vel_std: 1.0       # m/s
 
+# Staleness: max_sample_age is the limit. max_position_std is only a backup for a filter that is worse than expected
+# (bad tuning, a fresh reset with init_pos_std above it). With process_accel_std 3 and the Quest at 30 to 60 Hz the
+# position std is about 0.007 m with samples, 0.06 m after 0.10 s, 0.10 m at 0.15 s and 0.16 m at 0.20 s without one,
+# so 0.15 m trips just after the age limit and the supervisor's own check (max_sample_age + one tick). Retune both
+# together if process_accel_std changes (tests/test_estimation.py checks the order).
 validity:
-  max_sample_age: 0.15    # s, newest sample older than this: invalid (stale)
-  max_position_std: 0.05  # m, largest position std above this: invalid
+  max_sample_age: 0.15    # s, newest sample older than this: invalid (stale). The primary staleness limit.
+  max_position_std: 0.15  # m, largest position std above this: invalid. Backup, see above.
   min_confidence: 0.5     # samples below this confidence are not used
   max_gap: 0.25           # s, no tracked sample for this long: reset the filter on the next one

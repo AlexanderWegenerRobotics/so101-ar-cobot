@@ -8,7 +8,7 @@ between the Quest bridge and the supervisor. Contracts: [`docs/interfaces.md`](.
 |---|---|---|
 | `hand` | in | raw `HandSample`s, both hands |
 | `clock/reply` | in | NTP replies from the Quest |
-| `safety` | in | for processing latency (`stamp - hand_stamp`) |
+| `safety` | in | for processing latency (`stamp - hand_stamp`, once per new `hand_stamp`) |
 | `hand/state` | out | one `HandState` per hand seen, every tick, predicted to the publish time |
 | `latency` | out | `LatencyReport`, `latency.publish_hz` |
 | `clock/request` | out | `clock_sync.rate_hz` |
@@ -45,12 +45,15 @@ stays true, so the supervisor stays in fallback.
 
 `no data`, `tracking lost` (newest sample by `seq` untracked), `stale` (`sample_age > max_sample_age`),
 `covariance` (largest position std above `max_position_std`). Samples below `min_confidence` are skipped, so the
-state goes stale. With the default tuning (`process_accel_std` 3 m/s^2) the position std crosses 0.05 m at about
-0.1 s without a sample, so in practice `covariance` fires before `stale` (0.15 s).
+state goes stale. `max_sample_age` (0.15 s) is the staleness limit. `max_position_std` (0.15 m) is a backup: with
+the default tuning (`process_accel_std` 3 m/s^2) the position std is about 0.10 m at 0.15 s and 0.16 m at 0.20 s
+without a sample, so `stale` always fires first and `covariance` only catches a filter that is worse than expected.
+Retune the two together (a test checks the order).
 
 ## Budget
 
 `budget_exceeded` is true while the clock is not synced, while there are no comm samples (no hand packets with
 `quest_stamp`) or no processing samples (no `SafetyState` with `hand_stamp`) in the window, or when
-`total_p95 > budget`. The supervisor therefore has to fill `hand_stamp` in fallback too, otherwise it never leaves
-fallback.
+`total_p95 > budget`. The supervisor fills `hand_stamp` in every mode, fallback included, with the receive time of
+the newest hand data it has (raw `hand` samples count, so it is measured while tracking is lost). Each `hand_stamp`
+is counted once, at the first `SafetyState` that carries it.

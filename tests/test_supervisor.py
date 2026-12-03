@@ -287,7 +287,7 @@ def test_covariance_too_large_falls_back():
     rig = Rig()
     rig.hand = rig.tool() + np.array([0.9, 0.0, 0.2])
     rig.run(0.3)
-    old, COV = COV, np.diag([0.08 ** 2] * 3 + [0.1] * 3).tolist()
+    old, COV = COV, np.diag([0.2 ** 2] * 3 + [0.1] * 3).tolist()
     try:
         assert rig.tick().mode == "fallback"
     finally:
@@ -385,3 +385,34 @@ def test_disabled_supervisor_only_monitors():
     rig.hand = rig.tool() + np.array([0.05, 0.0, 0.0])
     s = rig.run(0.3)[-1]
     assert s.zone == "stop" and not s.stop and s.speed_scale == 1.0
+
+
+def test_hand_stamp_filled_in_fallback_and_while_tracking_is_lost():
+    rig = Rig()
+    rig.budget_exceeded = True
+    rig.hand = rig.tool() + np.array([0.5, 0.0, 0.1])
+    s = rig.tick()
+    assert s.fallback and s.hand_stamp == pytest.approx(rig.t - 0.03)
+    rig.hand_valid, rig.hand_tracked = False, False
+    raw = (Topic.HAND, HandSample(side="right", tracked=False, recv_stamp=rig.t + DT - 0.01))
+    s = rig.tick(raw)
+    assert s.fallback and s.hand_stamp == pytest.approx(rig.t - 0.01)
+    rig2 = Rig()
+    rig2.send_latency = False
+    s = rig2.tick((Topic.HAND, HandSample(side="left", tracked=False, recv_stamp=rig2.t + DT - 0.02)))
+    assert s.fallback and s.hand_stamp == pytest.approx(rig2.t - 0.02)
+
+
+def test_human_uncertainty_is_taken_along_the_separation_line():
+    def protective(cov):
+        rig = Rig()
+        rig.hand = rig.tool() + np.array([0.45, 0.0, 0.0])
+        rig.run(0.3)
+        state = HandState(side="right", valid=True, position=rig.hand.tolist(), velocity=[0.0, 0.0, 0.0],
+                          covariance=cov, stamp=rig.t + DT, recv_stamp=rig.t)
+        return rig.tick((Topic.HAND_STATE, state)).protective_distance, rig
+
+    along, rig = protective(np.diag([0.03 ** 2, 0.002 ** 2, 0.002 ** 2, 0.01, 0.01, 0.01]).tolist())
+    across, _ = protective(np.diag([0.002 ** 2, 0.03 ** 2, 0.03 ** 2, 0.01, 0.01, 0.01]).tolist())
+    k = rig.node.ssm.sigma_factor
+    assert along - across == pytest.approx(k * (0.03 - 0.002), abs=0.01)

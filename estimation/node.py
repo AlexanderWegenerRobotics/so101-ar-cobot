@@ -31,6 +31,7 @@ class HandStateEstimator(Node):
         self.next_clock = 0.0
         self.next_report = 0.0
         self.exceeded = None
+        self.last_hand_stamp = None
         self.logger = LatencyLog(cfg.latency.log_dir) if self.params.get("log", True) else None
         if self.logger:
             self.log.info(f"latency log in {self.logger.dir}")
@@ -59,6 +60,9 @@ class HandStateEstimator(Node):
                 self._event(now, "clock", msg.offset(), seq=msg.seq,
                             extra=f"rtt={msg.rtt():.6f} used={int(used)}")
         elif topic == Topic.SAFETY and isinstance(msg, SafetyState) and msg.hand_stamp is not None:
+            if self.last_hand_stamp is not None and msg.hand_stamp <= self.last_hand_stamp:
+                return
+            self.last_hand_stamp = msg.hand_stamp
             value = msg.stamp - msg.hand_stamp
             self.monitor.add_processing(now, value)
             self._event(now, "processing", value)

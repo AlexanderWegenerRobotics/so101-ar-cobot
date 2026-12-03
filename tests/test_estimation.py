@@ -322,3 +322,30 @@ def test_node_step_publishes_states_reports_and_clock_requests(monkeypatch):
     assert not last.budget_exceeded
     s = [m for tp, m in published if tp == Topic.HAND_STATE][-1]
     assert s.valid and np.linalg.norm(np.array(s.position) - truth(clock_now[0] - T0)[0]) < 0.03
+
+
+def test_staleness_limit_is_the_sample_age_and_covariance_is_the_backup():
+    c = cfg()
+    v = c.validity
+    for rate in (30.0, 60.0):
+        tr = HandTracker("right", c)
+        for k in range(60):
+            t = T0 + k / rate
+            tr.add(HandSample("right", True, position=[0.3, 0.0, 0.2], velocity=[0.0, 0.0, 0.0], seq=k,
+                              recv_stamp=t), t)
+        last = T0 + 59 / rate
+        before = tr.state(last + v.max_sample_age - 0.005)
+        assert before.valid and before.position_std() < v.max_position_std
+        assert tr.state(last + v.max_sample_age + 0.005).reason == "stale"
+        supervisor_limit = v.max_sample_age + 1.0 / 30.0
+        assert tr.state(last + supervisor_limit).position_std() < v.max_position_std
+
+
+def test_processing_latency_counted_once_per_hand_stamp():
+    n = HandStateEstimator(log=False)
+    n.setup()
+    for k in range(5):
+        n.handle(Topic.SAFETY, SafetyState(1.0, hand_stamp=T0, stamp=T0 + 0.02 + k / 30), T0 + k / 30)
+    n.handle(Topic.SAFETY, SafetyState(1.0, hand_stamp=T0 + 0.1, stamp=T0 + 0.13), T0 + 0.2)
+    _, p95, mx, count = n.monitor.processing.stats(T0 + 0.2)
+    assert count == 2 and mx == pytest.approx(0.03, abs=1e-5)

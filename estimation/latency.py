@@ -6,7 +6,9 @@ Stages, all on the PC clock:
 
 - comm: bridge receive - capture, for every hand sample with a Quest timestamp, once the clock is synced
 - filter: hand/state publish time - bridge receive of the newest sample in it (logged, not in the report)
-- processing: SafetyState.stamp - SafetyState.hand_stamp, i.e. bridge receive to supervisor output
+- processing: SafetyState.stamp - SafetyState.hand_stamp, i.e. bridge receive to supervisor output, counted once per
+  new hand_stamp (the first output that accounts for that sample), so repeats while no new sample arrives (tracking
+  lost, a 30 Hz Quest against the 30 Hz supervisor) don't add the sample's growing age
 
 `total_p95 = tracking_latency + comm_p95 + processing_p95` is checked against the budget. The budget counts as
 exceeded while the clock is not synced or while comm or processing has no samples in the window, so the
