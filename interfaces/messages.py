@@ -126,6 +126,7 @@ class SafetyState:
     closing_speed: float | None = None
     fallback: bool = False
     hand_stamp: float | None = None
+    release_progress: float | None = None
     stamp: float = field(default_factory=now)
 
     @classmethod
@@ -140,8 +141,11 @@ class SafetyState:
 @dataclass
 class HandSample:
     """One hand sample from the Quest (topic `hand`). `position`/`velocity` are the palm in base, velocity computed
-    on the Quest from its own capture timestamps. `quest_stamp` is the capture time in the Quest clock, `recv_stamp`
-    the PC time the bridge read the packet, `stamp` the sender's wall clock (legacy, not for latency)."""
+    on the Quest from its own capture timestamps. `joints` are all 26 joints in HAND_JOINTS order (fingertips
+    included, see `joint`). `quest_stamp` is the capture time in the Quest clock (never the predicted display time),
+    `quest_pose_stamp` the time the Quest predicted the joint poses for, if it differs (logged only),
+    `recv_stamp` the PC time the bridge read the packet, `stamp` the sender's wall clock (legacy, not for
+    latency)."""
     side: str
     tracked: bool
     joints: list = field(default_factory=list)
@@ -155,7 +159,14 @@ class HandSample:
     seq: int | None = None
     confidence: float = 1.0
     recv_stamp: float | None = None
+    quest_pose_stamp: float | None = None
     stamp: float = field(default_factory=now)
+
+    def joint(self, name):
+        """One joint position (e.g. "thumb_tip", "index_tip") as an array, None if not tracked."""
+        if not self.tracked or len(self.joints) != len(HAND_JOINTS):
+            return None
+        return np.asarray(self.joints[HAND_JOINTS.index(name)], float)
 
 
 @dataclass

@@ -85,14 +85,25 @@ With the current config (latency budget 0.12 s) S_fb = 0.680 m. The supervisor s
 | Mode | Rule |
 |---|---|
 | `handover_approach` | SSM. Entered on an active, locked `HandoverGoal` (unlocked goals are ignored) |
-| `monitored_stop` | Tool within `handover_position_tolerance` of the target and every joint below `standstill_joint_speed` for `standstill_time`. No distance rule, the hand may be inside S. Arm goals other than `stop` and opening the gripper are held and answered with `rejected` on `arm/status`. Any measured joint speed above `standstill_joint_speed` stops the arm |
-| `release` | A valid hand (and fine latency) within `handover_radius` of the target for `release_dwell`; an invalid hand resets the timer. Same rule as `monitored_stop`, the task sends the open-gripper goal |
+| `monitored_stop` | Tool within `handover_position_tolerance` of the target and every joint below `standstill_joint_speed` for `standstill_time`. No distance rule, the hand may be inside S. Arm goals other than `stop` and opening the gripper are held and answered with `rejected` on `arm/status`. Measured joint speed above `standstill_joint_speed` stops the arm, unless a valid palm is within `near_radius` of the target (then it is a tug, see `release`). Hand-arm distance and fingertip / palm distance to the target are logged |
+| `release` | One of: a thumb or index tip of a valid hand (and fine latency) within `handover_radius` (0.06 m) of the target for `release_dwell` (0.3 s), an invalid hand resets the timer; a tug (palm within `near_radius` 0.15 m while the arm or the gripper, faster than `tug_gripper_speed`, is measured moving: the human pulls the cube); the gripper measured open. The cause is logged (`release triggered by ...`). Measured motion with the hand near does not stop the arm (a stop would keep the gripper from opening). The task sends the open-gripper goal |
 | `retreat` | Gripper above `gripper_open_threshold`. SSM again |
 | `normal` | `HandoverGoal` with `active: false`, from any handover mode (end or cancel) |
 
 The monitored stop doesn't send `stop` to controls, because controls scales the gripper motion with the speed scale
 too and the gripper must still open. The arm stands still because no motion goal gets through; if it moves anyway,
 the next tick stops it.
+
+## Lost hands
+
+`ssm.lost_hand_model: reachable_set` (default): an invalid hand keeps its last valid palm, grown at
+`human_speed_fallback` (2.0 m/s, ISO 13855) since that sample's capture time; SSM uses the nearest point of that
+sphere approaching at 2.0 m/s and the arm point at its full speed, and `FALLBACK` starts once the margin is negative.
+The ISO speed bound stays; this is not an ignore rule. Grace is about (surface distance - S_p) / 2.0 m/s, i.e. none
+below ~0.7 m with today's placeholder numbers. `fallback`: any invalid hand means `FALLBACK` (the behavior before
+Dec 3). A hand never valid since startup, and a missing or stale `hand/state` stream, always mean `FALLBACK`.
+`ssm.active_hand: left | right` (default `both`) is a study assumption: the other hand's tracking loss is ignored.
+Fallback entry and end are logged with cause and duration (`fallback ended after ... (cause: ...)`).
 
 ## Every mode
 

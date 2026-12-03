@@ -52,3 +52,13 @@ ssm:
   standstill_time: 0.2              # s, standstill this long before MONITORED_STOP
   handover_position_tolerance: 0.015 # m, tool within this of the handover target for MONITORED_STOP
   gripper_open_threshold: 60        # 0..100, gripper above this means released (RELEASE -> RETREAT)
+  # Lost hand (HandState invalid: tracking lost, stale, low confidence, covariance). reachable_set: keep the last
+  # valid palm and let it grow at human_speed_fallback (ISO 13855, 2.0 m/s) since that sample; the hand counts in SSM
+  # as the nearest point of that sphere approaching at 2.0 m/s, and FALLBACK starts only once the sphere could be
+  # inside its S_p. This keeps the ISO human speed bound, it is not an ignore rule. fallback: any invalid hand means
+  # FALLBACK right away (the behavior before Dec 3). A hand never valid since startup always means FALLBACK.
+  lost_hand_model: reachable_set    # reachable_set | fallback
+  # Operating assumption for the study, OFF by default (both). left / right: only that hand is the operator's working
+  # hand; the other one is assumed to stay out of the workspace, so its tracking loss is ignored (it still counts in
+  # SSM whenever it is tracked). Only valid if the study protocol enforces it.
+  active_hand: both                 # both | left | right

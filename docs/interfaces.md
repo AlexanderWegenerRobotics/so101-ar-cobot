@@ -104,19 +104,35 @@ approaching), `fallback` (fixed worst case S in use), `hand_stamp` (`recv_stamp`
 |---|---|---|
 | `NORMAL` | `HANDOVER_APPROACH` | active, locked `HandoverGoal` received |
 | `HANDOVER_APPROACH` | `MONITORED_STOP` | tool within `handover_position_tolerance` of the target and all joints below `standstill_joint_speed` for `standstill_time` |
-| `MONITORED_STOP` | `RELEASE` | valid hand within `handover_radius` of the target for `release_dwell`. Hand may be inside S_p; any arm motion command except opening the gripper is held and any measured arm motion stops the arm |
+| `MONITORED_STOP` | `RELEASE` | thumb or index tip of a valid hand within `handover_radius` (0.06 m) of the target for `release_dwell` (0.3 s), or a tug: valid palm within `near_radius` (0.15 m) while the arm or gripper is measured moving, or the gripper measured open. Hand may be inside S_p; any arm motion command except opening the gripper is held; measured arm motion stops the arm only with no hand near |
 | `RELEASE` | `RETREAT` | gripper above `gripper_open_threshold`. The task sends the open-gripper goal when it sees `RELEASE` |
 | `RETREAT` | `NORMAL` | `HandoverGoal` with `active: false` (task sends it after the retreat move) |
 | any handover mode | `NORMAL` | `HandoverGoal` with `active: false` (cancel) |
-| `NORMAL`, `HANDOVER_APPROACH`, `RETREAT` | `FALLBACK` | hand state invalid, `budget_exceeded`, or no `latency` / `hand/state` |
+| `NORMAL`, `HANDOVER_APPROACH`, `RETREAT` | `FALLBACK` | a lost hand whose reachable set could be inside its S_p (or, with `ssm.lost_hand_model: fallback`, any invalid hand), a hand never valid since startup, `budget_exceeded`, or no `latency` / `hand/state` |
 | `FALLBACK` | previous mode | conditions fine for `fallback_recovery_time` |
+
+Lost hand (Dec 3, `ssm.lost_hand_model: reachable_set`, default): a hand whose `HandState` turns invalid keeps its last
+valid palm; the sphere it could be in grows at the ISO 13855 approach speed (`human_speed_fallback`, 2.0 m/s) from
+that sample's capture time, and SSM treats its nearest point as approaching at that speed. `FALLBACK` starts once that
+sphere could be inside S_p, so a hand last seen far away gets a grace of about (distance - S_p) / 2.0 m/s. This keeps
+the ISO human speed bound; it is not an ignore rule. With today's placeholder numbers S_p at 2.0 m/s is ~0.56 m, so
+a hand needs more than ~0.7 m surface distance for any grace. `ssm.active_hand: left | right` (default `both`) is an
+operating assumption for studies: only that hand works in the cell, the other hand's tracking loss is ignored (it
+still counts whenever it is tracked). Only valid if the protocol keeps the other hand out of the workspace.
 
 In `MONITORED_STOP` and `RELEASE` an invalid hand state resets the dwell timer and the arm stays stopped. In
 `FALLBACK` the fixed S from `config/supervisor.yaml` and the ISO 13855 approach speed apply, which is the case
 the UPPAAL model verifies.
 
-Quest marker states (Task 1) map to modes: proposed = `HandoverGoal` active and mode `NORMAL`, arm moving =
-`HANDOVER_APPROACH`, safe to reach in = `MONITORED_STOP`, releasing = `RELEASE`.
+Quest marker states (Cobot.Core `HandoverMarkerLogic`): ARM MOVING (`NORMAL` with an active goal, `HANDOVER_APPROACH`),
+REACH IN (`MONITORED_STOP`, no stop, `release_progress` 0: fingers to the cube, the gripper opens by itself, don't
+pull), HOLD with a progress ring (`MONITORED_STOP`, `release_progress` > 0), RELEASING (`RELEASE`), TAKEN (first
+1.5 s of `RETREAT`, then hidden), WAIT (`FALLBACK`, a stop in `MONITORED_STOP`, stale safety data).
+
+`SafetyState.release_progress`: fingertip dwell 0..1 in `MONITORED_STOP`, 1 in `RELEASE`, null otherwise.
+`HandSample.quest_stamp` is the capture time (the read time on the Quest when the runtime's pose stamp is a predicted
+display time); `quest_pose_stamp` is that pose stamp, logged as `pose_lead` only. Fingertips come from
+`HandSample.joints` (`HandSample.joint("index_tip")`).
 
 Implementation of the Kalman filter and the latency monitor: package `estimation/` (node
 `estimation.node:HandStateEstimator`, see `estimation/README.md`). The prediction helper for the handover point is

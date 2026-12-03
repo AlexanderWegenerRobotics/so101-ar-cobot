@@ -13,8 +13,18 @@ covariance along that line. The pair with the smallest margin d - S_p decides:
     margin < ssm.slow_buffer                     speed_scale = margin / ssm.slow_buffer
     otherwise                                    full speed
 
-FALLBACK (hand state invalid or stale, covariance above validity.max_position_std, latency budget exceeded, no
-latency report): the fixed rule the UPPAAL model verifies, unchanged except that S is raised to the ISO 13855 worst
+Lost hand (ssm.lost_hand_model reachable_set, the default): a hand whose HandState turns invalid (tracking lost,
+stale, low confidence, covariance) keeps its last valid palm, and the sphere it could be in grows at the ISO 13855
+approach speed (ssm.human_speed_fallback, 2.0 m/s) from that sample's capture time. In SSM it counts as the nearest
+point of that sphere approaching at that speed (S_p with v_h = 2.0 m/s, arm speed = its full point speed), so the
+arm slows as the grace runs out, and FALLBACK starts once the sphere could be inside its S_p. A hand last seen far
+away thus gets a grace of about (distance - S_p) / 2.0 m/s instead of an instant stop. This keeps the human speed
+bound of ISO 13855; it is not an ignore rule. A hand that was never valid since startup still means FALLBACK, and
+so does a missing or stale hand/state stream (the estimator, not the tracking, failed). ssm.active_hand left /
+right (default both) is an operating assumption for the study: the other hand's tracking loss is ignored.
+
+FALLBACK (a lost hand that could be inside S_p, or with lost_hand_model fallback any invalid hand, hand/state
+missing or stale, latency budget exceeded, no latency report): the fixed rule the UPPAAL model verifies, unchanged except that S is raised to the ISO 13855 worst
 case (ssm.fallback_distance, never below the fixed S). Every hand is the 26 raw joints at its last real detection
 and the worst-case clearance is
 
@@ -27,8 +37,12 @@ and the worst-case clearance is
 With ssm.enabled false the fixed rule runs with the fixed S all the time (the old supervisor).
 
 MONITORED_STOP and RELEASE (arm confirmed standing still at the handover point): no distance rule, the hand may be
-inside S. Arm goals other than opening the gripper or stop are held and reported as rejected on arm/status, and any
-measured arm motion stops the arm.
+inside S. Arm goals other than opening the gripper or stop are held and reported as rejected on arm/status.
+RELEASE comes from a thumb or index tip within handover.handover_radius of the target for handover.release_dwell,
+or from a tug: a valid palm within handover.near_radius of the target while the arm (any joint above the standstill
+speed) or the gripper (above handover.tug_gripper_speed) is measured moving, i.e. the human pulls the cube. Measured
+arm motion with no hand near stops the arm; with the hand near it does not (the stop would also keep the gripper
+from opening), the arm keeps holding its commanded pose. SafetyState.release_progress is the fingertip dwell (0..1).
 
 Every mode: arm/state older than arm_max_age, or none yet, means stop. min_distance is the distance the active rule
 used; raw_distance is always the raw joint distance without the age term (what the trial log records).
@@ -41,8 +55,8 @@ import numpy as np
 import yaml
 
 from interfaces.config import load_hand_tracking_config, load_handover_config, load_ssm_config
-from interfaces.messages import (ArmGoal, ArmState, GoalStatus, HandoverGoal, HandSample, HandState, LatencyReport,
-                                 SafetyState, SupervisorMode, Topic)
+from interfaces.messages import (HAND_JOINTS, ArmGoal, ArmState, GoalStatus, HandoverGoal, HandSample, HandState,
+                                 LatencyReport, SafetyState, SupervisorMode, Topic)
 from interfaces.node import Node
 from supervisor import ssm as ssm_math
 from supervisor.modes import STOPPED_MODES, ModeMachine
@@ -50,6 +64,8 @@ from supervisor.modes import STOPPED_MODES, ModeMachine
 CONFIG = Path(__file__).resolve().parents[1] / "config" / "supervisor.yaml"
 ARM_BODIES = ["upper_arm", "lower_arm", "wrist", "gripper", "moving_jaw_so101_v1"]
 PASS_IN_STOP = ("gripper", "stop")
+FINGERTIPS = [HAND_JOINTS.index("thumb_tip"), HAND_JOINTS.index("index_tip")]
+PALM = HAND_JOINTS.index("palm")
 
 
 def load_config(params=None):
@@ -105,8 +121,13 @@ class SafetySupervisor(Node):
         self.arm_time = None
         self.dq = None
         self.joint_speed = None
+        self.gripper_speed = None
         self.hands = {}
         self.hand_states = {}
+        self.last_valid = {}
+        self.lost = {}
+        self.fallback_since = None
+        self.fallback_cause = ""
         self.seen = set()
         self.raw_recv = None
         self.latency = None
@@ -116,7 +137,9 @@ class SafetySupervisor(Node):
         self.stopped = False
         self.zone_since = time.time()
         self.log.info(f"safety supervisor: fixed S = {self.S:.3f} m, fallback S = {self.S_fallback:.3f} m, "
-                      f"SSM {'on' if self.ssm.enabled else 'off'}"
+                      f"SSM {'on' if self.ssm.enabled else 'off'}, lost hand model {self.ssm.lost_hand_model}"
+                      + ("" if self.ssm.active_hand == "both" else
+                         f", active hand {self.ssm.active_hand} (other hand's tracking loss ignored)")
                       + ("" if self.enabled else " (DISABLED, monitoring only)"))
 
     def _fk(self, joints):
@@ -169,33 +192,95 @@ class SafetySupervisor(Node):
         dt = max(now - state.stamp, 0.0)
         return np.asarray(state.position, float) + np.asarray(state.velocity, float) * dt
 
-    def degraded(self, now):
-        """Why SSM can't be trusted right now, or '' if it can."""
+    def fresh(self, state, now):
+        return now - state.stamp <= self.tracking.validity.max_sample_age + 1.0 / self.rate_hz
+
+    def invalid_reason(self, state):
+        """Why a (fresh) HandState can't be used, or '' if it can."""
+        if not state.valid or state.position is None or state.velocity is None:
+            return state.reason or "no position"
+        std = state.position_std()
+        if std is None or std > self.tracking.validity.max_position_std:
+            return "covariance"
+        return ""
+
+    def latency_problem(self, now):
         lat = self.latency
         if lat is None or now - self.latency_time > 3.0 / self.tracking.latency.publish_hz:
             return "no latency report"
         if lat.budget_exceeded or lat.total_p95 is None:
             return "latency budget exceeded" + (f" ({lat.total_p95 * 1000:.0f} ms)" if lat.total_p95 else "")
+        return ""
+
+    def degraded(self, now):
+        """Why SSM can't be trusted right now, or '' if it can. Also fills self.lost with the hands covered by the
+        reachable set: side -> (reason, last valid HandState, capture time of its newest sample)."""
+        self.lost = {}
+        why = self.latency_problem(now)
+        if why:
+            return why
         for side in sorted(self.seen):
             if side not in self.hand_states:
                 return f"no hand state ({side})"
             state, _ = self.hand_states[side]
-            if now - state.stamp > self.tracking.validity.max_sample_age + 1.0 / self.rate_hz:
+            if not self.fresh(state, now):
                 return f"hand state stale ({side})"
-            if not state.valid or state.position is None or state.velocity is None:
-                return f"hand invalid ({side}: {state.reason or 'no position'})"
-            std = state.position_std()
-            if std is None or std > self.tracking.validity.max_position_std:
+            reason = self.invalid_reason(state)
+            if not reason:
+                continue
+            if self.ssm.active_hand != "both" and side != self.ssm.active_hand:
+                continue
+            if self.ssm.lost_hand_model == "reachable_set" and side in self.last_valid:
+                last = self.last_valid[side]
+                self.lost[side] = (reason, last, last.stamp - (last.sample_age or 0.0))
+                continue
+            if reason == "covariance":
                 return f"hand covariance too large ({side})"
+            return f"hand invalid ({side}: {reason})"
+        if self.lost:
+            t_r = ssm_math.reaction_time(self.latency.total_p95, self.rate_hz, self.ssm.command_latency)
+            caps = self.capsules(self.arm_state.joints) if self.arm_state is not None else []
+            for side, (reason, last, captured) in sorted(self.lost.items()):
+                best = self.lost_hand_margin(last, captured, now, caps, t_r)
+                if best is not None and best[0] < 0.0:
+                    return (f"hand invalid ({side}: {reason}), lost {now - captured:.2f} s, could be "
+                            f"{max(best[1], 0.0):.2f} m from the arm, inside S_p {best[2]:.2f} m")
         return ""
 
+    def lost_hand_margin(self, last, captured, now, caps, t_r):
+        """Reachable set of a lost hand against the arm: (margin, distance, S_p, closing speed) of the worst capsule.
+        The sphere around the last valid palm grows at human_speed_fallback since the sample's capture time; its
+        nearest point approaches at that speed, the arm point at its full speed (any direction)."""
+        k = self.ssm.human_speed_fallback
+        p = np.asarray(last.position, float)
+        z_d = max(self.ssm.sigma_factor * (last.position_std() or 0.0), 0.0)
+        best = None
+        for a, b, body in caps:
+            q = ssm_math.closest_point_on_segment(a, b, p)
+            arm_speed = float(np.linalg.norm(self.point_velocity(q, body)))
+            dist = float(np.linalg.norm(q - p)) - self.ssm_radii - k * max(now - captured, 0.0)
+            s_p = ssm_math.protective_distance(k, arm_speed, t_r, self.ssm, z_d)
+            margin = dist - s_p
+            if best is None or margin < best[0]:
+                best = (margin, dist, s_p, k + arm_speed)
+        return best
+
     def ssm_check(self, now):
-        """Most critical hand / capsule pair: (margin, distance, S_p, closing speed, hand_stamp), None without hands."""
+        """Most critical hand / capsule pair: (margin, distance, S_p, closing speed, hand_stamp, note), None without
+        hands. Valid hands with their Kalman state, lost hands with their reachable set (see lost_hand_margin)."""
         t_r = ssm_math.reaction_time(self.latency.total_p95, self.rate_hz, self.ssm.command_latency)
         caps = self.capsules(self.arm_state.joints)
         best = None
         for side in sorted(self.seen):
+            if side in self.lost:
+                reason, last, captured = self.lost[side]
+                m = self.lost_hand_margin(last, captured, now, caps, t_r)
+                if m is not None and (best is None or m[0] < best[0]):
+                    best = (*m, last.recv_stamp, f"{side} hand lost {now - captured:.2f} s ({reason}), reachable set")
+                continue
             state, _ = self.hand_states[side]
+            if self.invalid_reason(state):
+                continue
             p, v = self.hand_now(state, now), np.asarray(state.velocity, float)
             for a, b, body in caps:
                 q = ssm_math.closest_point_on_segment(a, b, p)
@@ -205,23 +290,63 @@ class SafetySupervisor(Node):
                 s_p = ssm_math.protective_distance(sep.hand_speed, sep.arm_speed, t_r, self.ssm, z_d)
                 margin = sep.distance - s_p
                 if best is None or margin < best[0]:
-                    best = (margin, sep.distance, s_p, sep.closing_speed, state.recv_stamp)
+                    best = (margin, sep.distance, s_p, sep.closing_speed, state.recv_stamp, "")
         return best
 
-    def hand_at_target(self, now):
-        if self.modes.goal is None or self.latency is None or self.degraded(now).startswith(("no latency", "latency")):
-            return False
-        target = np.asarray(self.modes.goal.target.pos, float)
+    def hand_arm_distance(self, now):
+        """Smallest palm sphere to arm capsule surface distance over the valid hands (for the log in the stopped
+        modes, where no S_p is used), None without a valid hand."""
+        if self.arm_state is None:
+            return None
+        caps = self.capsules(self.arm_state.joints)
+        best = None
+        for side, (state, _) in self.hand_states.items():
+            if not self.fresh(state, now) or self.invalid_reason(state):
+                continue
+            p = self.hand_now(state, now)
+            for a, b, _ in caps:
+                d = float(np.linalg.norm(ssm_math.closest_point_on_segment(a, b, p) - p)) - self.ssm_radii
+                best = d if best is None else min(best, d)
+        return best
+
+    def handover_hands(self, now):
+        """(side, HandState) of the valid, fresh hands that may take the cube (the goal's side, or any), only while
+        the latency is fine."""
+        if self.modes.goal is None or self.latency_problem(now):
+            return []
         side = self.modes.goal.side
-        for s, (state, _) in self.hand_states.items():
-            if side and s != side:
+        return [(s, st) for s, (st, _) in sorted(self.hand_states.items())
+                if not (side and s != side) and self.fresh(st, now) and not self.invalid_reason(st)]
+
+    def fingertips(self, side, state, now):
+        """Thumb and index tip of the newest raw sample, moved along with the filtered palm (latency compensated
+        like the palm), or None without a recent raw sample with joints."""
+        raw = self.hands.get(side)
+        if raw is None or now - raw[1] > self.tracking.validity.max_sample_age + 1.0 / self.rate_hz:
+            return None
+        joints = raw[0]
+        if len(joints) <= max(FINGERTIPS):
+            return None
+        shift = self.hand_now(state, now) - joints[PALM]
+        return joints[FINGERTIPS] + shift
+
+    def fingertip_distance(self, now):
+        """Smallest thumb / index tip distance to the handover target over the handover hands, or None."""
+        target = np.asarray(self.modes.goal.target.pos, float) if self.modes.goal is not None else None
+        best = None
+        for side, state in self.handover_hands(now):
+            tips = self.fingertips(side, state, now)
+            if tips is None:
                 continue
-            if (not state.valid or state.position is None or state.velocity is None
-                    or now - state.stamp > self.tracking.validity.max_sample_age + 1.0 / self.rate_hz):
-                continue
-            if np.linalg.norm(self.hand_now(state, now) - target) <= self.handover.handover_radius:
-                return True
-        return False
+            d = float(np.linalg.norm(tips - target, axis=1).min())
+            best = d if best is None else min(best, d)
+        return best
+
+    def palm_distance(self, now):
+        """Smallest filtered palm distance to the handover target over the handover hands, or None."""
+        target = np.asarray(self.modes.goal.target.pos, float) if self.modes.goal is not None else None
+        ds = [float(np.linalg.norm(self.hand_now(st, now) - target)) for _, st in self.handover_hands(now)]
+        return min(ds) if ds else None
 
     def on_arm_state(self, msg, now):
         if self.arm_state is not None:
@@ -230,6 +355,8 @@ class SafetySupervisor(Node):
                 q_old = self.kin.robot_to_q(self.arm_state.joints)
                 self.dq = (self.kin.robot_to_q(msg.joints) - q_old) / dt
                 self.joint_speed = max(abs(msg.joints[j] - self.arm_state.joints[j]) for j in self.arm_joints) / dt
+                g_new, g_old = msg.joints.get("gripper"), self.arm_state.joints.get("gripper")
+                self.gripper_speed = None if g_new is None or g_old is None else (g_new - g_old) / dt
         self.arm_state, self.arm_time = msg, now
 
     def step(self):
@@ -250,6 +377,8 @@ class SafetySupervisor(Node):
                 self.hand_states[msg.side] = (msg, now)
                 if msg.valid:
                     self.seen.add(msg.side)
+                    if not self.invalid_reason(msg):
+                        self.last_valid[msg.side] = msg
             elif topic == Topic.LATENCY and isinstance(msg, LatencyReport):
                 self.latency, self.latency_time = msg, now
             elif topic == Topic.HANDOVER_GOAL and isinstance(msg, HandoverGoal):
@@ -259,14 +388,36 @@ class SafetySupervisor(Node):
 
         arm_ok = self.arm_state is not None and now - self.arm_time <= self.arm_max_age
         why = self.degraded(now) if self.ssm.enabled else ""
-        still = (arm_ok and self.joint_speed is not None and self.joint_speed < self.ssm.standstill_joint_speed)
+        moving = arm_ok and self.joint_speed is not None and self.joint_speed >= self.ssm.standstill_joint_speed
+        still = arm_ok and self.joint_speed is not None and not moving
         at_target = (arm_ok and self.modes.goal is not None and np.linalg.norm(
             self.tool_position(self.arm_state.joints) - np.asarray(self.modes.goal.target.pos, float))
             <= self.ssm.handover_position_tolerance)
         gripper = self.arm_state.joints.get("gripper") if arm_ok else None
-        mode = self.modes.step(now, bool(why), at_target, still, self.hand_at_target(now),
-                               gripper is not None and gripper > self.ssm.gripper_open_threshold)
+        tips = self.fingertip_distance(now) if self.modes.goal is not None else None
+        palm = self.palm_distance(now) if self.modes.goal is not None else None
+        near = palm is not None and palm <= self.handover.near_radius
+        gripper_moving = (arm_ok and self.gripper_speed is not None
+                          and abs(self.gripper_speed) >= self.handover.tug_gripper_speed)
+        tug = near and (moving or gripper_moving)
+        before = self.modes.base
+        mode = self.modes.step(now, bool(why), at_target, still,
+                               tips is not None and tips <= self.handover.handover_radius,
+                               gripper is not None and gripper > self.ssm.gripper_open_threshold, tug)
+        if before == SupervisorMode.MONITORED_STOP and self.modes.base == SupervisorMode.RELEASE:
+            cause = self.modes.release_cause
+            detail = {"fingertips": f"fingertip {tips:.3f} m from the target for {self.handover.release_dwell:.1f} s"
+                      if tips is not None else "fingertips",
+                      "tug": (f"tug: palm {palm:.3f} m from the target, arm {self.joint_speed or 0.0:.1f} deg/s, "
+                              f"gripper {self.gripper_speed or 0.0:+.0f}/s") if palm is not None else "tug",
+                      "gripper open": f"gripper opened to {gripper:.0f}" if gripper is not None else "gripper open"}
+            self.log.info(f"release triggered by {cause}: {detail.get(cause, cause)}")
         if mode != self.mode:
+            if mode == SupervisorMode.FALLBACK:
+                self.fallback_since, self.fallback_cause = now, why
+            elif self.mode == SupervisorMode.FALLBACK and self.fallback_since is not None:
+                self.log.info(f"fallback ended after {now - self.fallback_since:.2f} s (cause: {self.fallback_cause})")
+                self.fallback_since = None
             self.log.info(f"mode {self.mode.value} -> {mode.value}" + (f" ({why})" if why else ""))
             self.mode = mode
 
@@ -279,23 +430,34 @@ class SafetySupervisor(Node):
 
         dist, raw, s_p, closing, hand_stamp = None, None, None, None, None
         fallback = self.ssm.enabled and mode == SupervisorMode.FALLBACK
+        progress = None
         if arm_ok and self.hands:
             d_floor, age, raw = self.worst_case(now)
         if not arm_ok:
             scale, zone, reason = 0.0, "stop", "no arm state"
         elif mode in STOPPED_MODES:
-            moving = self.joint_speed is not None and self.joint_speed >= self.ssm.standstill_joint_speed
-            scale, zone = (0.0, "stop") if moving else (1.0, "clear")
-            reason = f"{mode.value}: " + (f"arm moving {self.joint_speed:.1f} deg/s" if moving else "arm holding")
+            dist = self.hand_arm_distance(now)
+            progress = round(self.modes.dwell_progress(now), 3) if mode == SupervisorMode.MONITORED_STOP else 1.0
+            hold_stop = moving and not near
+            scale, zone = (0.0, "stop") if hold_stop else (1.0, "clear")
+            where = (f", fingertip {tips:.3f} m" if tips is not None else "") + (
+                f", palm {palm:.3f} m from the target" if palm is not None else ", no hand at the target")
+            if hold_stop:
+                reason = f"{mode.value}: arm moving {self.joint_speed:.1f} deg/s" + where
+            elif moving:
+                reason = f"{mode.value}: arm pulled {self.joint_speed:.1f} deg/s with the hand at the cube" + where
+            else:
+                reason = f"{mode.value}: arm holding" + where
         elif self.ssm.enabled and not fallback:
             best = self.ssm_check(now)
             if best is None:
                 scale, zone, reason = 1.0, "clear", ""
             else:
-                margin, dist, s_p, closing, hand_stamp = best
+                margin, dist, s_p, closing, hand_stamp, note = best
                 scale, zone = ssm_math.speed_from_margin(margin, self.ssm.slow_buffer, self.ssm.hysteresis,
                                                          self.stopped)
-                reason = f"hand {dist:.2f} m from the arm, S_p {s_p:.2f} m, closing {closing:+.2f} m/s"
+                reason = (f"hand {dist:.2f} m from the arm, S_p {s_p:.2f} m, closing {closing:+.2f} m/s"
+                          + (f", {note}" if note else ""))
         else:
             S = self.S_fallback if fallback else self.S
             s_p = S if fallback else None
@@ -312,13 +474,17 @@ class SafetySupervisor(Node):
                     scale, zone = (dist - S) / self.slow_buffer, "slow"
                 else:
                     scale, zone = 1.0, "clear"
+        if dist is None and raw is not None:
+            dist_log = raw
+        else:
+            dist_log = dist
         if hand_stamp is None:
             hand_stamp = self.newest_input()
         self.stopped = zone == "stop"
         if zone != self.zone:
             held = now - self.zone_since
-            self.log.info(f"zone {self.zone} -> {zone} (hand-arm {dist if dist is not None else float('nan'):.3f} m, "
-                          f"{held:.1f} s in {self.zone}, {mode.value})")
+            self.log.info(f"zone {self.zone} -> {zone} (hand-arm {dist_log if dist_log is not None else float('nan'):.3f} m, "
+                          f"{held:.1f} s in {self.zone}, {mode.value})" + (f": {reason}" if zone != "clear" else ""))
             self.zone, self.zone_since = zone, now
         stop = zone == "stop"
         if not self.enabled:
@@ -329,7 +495,7 @@ class SafetySupervisor(Node):
             raw_distance=None if raw is None else round(float(raw), 4),
             mode=mode.value, protective_distance=None if s_p is None else round(float(s_p), 4),
             closing_speed=None if closing is None else round(float(closing), 4),
-            fallback=fallback, hand_stamp=hand_stamp, stamp=now))
+            fallback=fallback, hand_stamp=hand_stamp, release_progress=progress, stamp=now))
 
     def newest_input(self):
         """Bridge receive time of the newest hand data this output accounts for, in any mode (raw samples included, so

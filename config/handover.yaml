@@ -1,6 +1,11 @@
 # Static robot to human handover (Tasks 5 and 3). Read with interfaces.config.load_handover_config().
-handover_radius: 0.04      # m, hand (palm) within this of the handover point counts as reaching in
-release_dwell: 0.5         # s, hand must stay inside handover_radius this long before RELEASE
+handover_radius: 0.06      # m, thumb tip or index tip within this of the handover point counts as reaching in
+release_dwell: 0.3         # s, a fingertip must stay inside handover_radius this long before RELEASE
+near_radius: 0.15          # m, palm within this of the handover point: the hand is at the cube. Measured arm or
+                           # gripper motion then means the human pulls (tug: RELEASE instead of a stop), and a
+                           # gripper that closes without the cube counts as taken, not lost
+tug_gripper_speed: 15.0    # 0..100 per s, gripper motion faster than this in MONITORED_STOP is a tug
+taken_memory: 1.0          # s, the hand counts as near for this long after it was last seen near (task side)
 predict_horizon: 0.15      # s, hand state is predicted this far ahead once, when the handover point is placed
 standoff: 0.08             # m, handover point sits this far from the predicted palm towards the robot
 pitch: 0.0                 # rad, tool pitch at the handover point (0 = horizontal, cube offered sideways)

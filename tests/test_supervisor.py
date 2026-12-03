@@ -6,8 +6,8 @@ import pytest
 
 import supervisor.node as sup
 from interfaces.config import load_hand_tracking_config, load_ssm_config
-from interfaces.messages import (ArmGoal, ArmState, HandoverGoal, HandSample, HandState, LatencyReport, ToolTarget,
-                                 Topic)
+from interfaces.messages import (HAND_JOINTS, ArmGoal, ArmState, HandoverGoal, HandSample, HandState, LatencyReport,
+                                 ToolTarget, Topic)
 from supervisor import ssm as ssm_math
 from supervisor.modes import ModeMachine
 
@@ -40,6 +40,10 @@ class Rig:
         self.hand_vel = np.zeros(3)
         self.hand_valid = True
         self.hand_tracked = True
+        self.tips = np.zeros(3)
+        self.left = None
+        self.left_valid = True
+        self.left_tracked = True
         self.latency_p95 = 0.06
         self.budget_exceeded = False
         self.send_latency = True
@@ -51,13 +55,9 @@ class Rig:
         self.t += DT
         q = [(Topic.ARM_STATE, ArmState(joints=dict(self.joints), stamp=self.t))]
         if self.hand is not None:
-            p = self.hand.tolist()
-            q.append((Topic.HAND, HandSample(side="right", tracked=self.hand_tracked,
-                                             joints=[p] * 26 if self.hand_tracked else [])))
-            q.append((Topic.HAND_STATE, HandState(
-                side="right", valid=self.hand_valid, position=p if self.hand_valid else None,
-                velocity=self.hand_vel.tolist() if self.hand_valid else None, covariance=COV,
-                reason="" if self.hand_valid else "tracking lost", stamp=self.t, recv_stamp=self.t - 0.03)))
+            q += self.hand_messages("right", self.hand, self.hand_vel, self.hand_valid, self.hand_tracked, self.tips)
+        if self.left is not None:
+            q += self.hand_messages("left", self.left, np.zeros(3), self.left_valid, self.left_tracked, np.zeros(3))
         if self.send_latency:
             q.append((Topic.LATENCY, LatencyReport(
                 clock_offset=0.0, synced=True, total_p95=self.latency_p95, budget=0.1,
@@ -67,6 +67,17 @@ class Rig:
         with self.clock():
             self.node.step()
         return self.safety
+
+    def hand_messages(self, side, pos, vel, valid, tracked, tips):
+        p = pos.tolist()
+        joints = [p] * 26
+        for name in ("thumb_tip", "index_tip"):
+            joints[HAND_JOINTS.index(name)] = (pos + tips).tolist()
+        return [(Topic.HAND, HandSample(side=side, tracked=tracked, joints=joints if tracked else [])),
+                (Topic.HAND_STATE, HandState(
+                    side=side, valid=valid, position=p if valid else None, velocity=vel.tolist() if valid else None,
+                    covariance=COV, sample_age=0.03, reason="" if valid else "tracking lost", stamp=self.t,
+                    recv_stamp=self.t - 0.03))]
 
     def run(self, seconds, *extra):
         states = [self.tick(*extra)]
@@ -246,12 +257,114 @@ def test_tracking_loss_falls_back_and_recovers():
 
 
 def test_tracking_loss_far_away_keeps_moving_in_fallback():
-    rig = Rig()
+    rig = Rig(ssm={"lost_hand_model": "fallback"})
     rig.hand = rig.tool() + np.array([0.9, 0.0, 0.2])
     rig.run(0.3)
     rig.hand_valid, rig.hand_tracked = False, False
     s = rig.tick()
     assert s.fallback and not s.stop
+
+
+def lost_margin(rig, side, now=None):
+    node = rig.node
+    reason, last, captured = node.lost[side]
+    t_r = ssm_math.reaction_time(rig.latency_p95, node.rate_hz, node.ssm.command_latency)
+    return node.lost_hand_margin(last, captured, rig.t if now is None else now, node.capsules(rig.joints), t_r)
+
+
+def test_left_hand_lost_far_away_does_not_stop_immediately_and_grace_runs_out():
+    rig = Rig()
+    rig.hand = rig.tool() + np.array([1.0, -0.3, 0.2])
+    rig.left = rig.tool() + np.array([1.2, 0.5, 0.2])
+    rig.run(0.5)
+    assert rig.safety.mode == "normal"
+    rig.left_valid, rig.left_tracked = False, False
+    s = rig.tick()
+    assert s.mode == "normal" and not s.fallback and not s.stop
+    assert "left hand lost" in s.reason and "reachable set" in s.reason
+    margin = lost_margin(rig, "left")[0]
+    k = rig.node.ssm.human_speed_fallback
+    grace = margin / k
+    assert 0.1 < grace < 1.0
+    ticks = int(grace / DT)
+    states = [rig.tick() for _ in range(ticks - 1)]
+    assert all(st.mode == "normal" and not st.stop for st in states)
+    assert any(st.zone == "slow" for st in states)
+    states = [rig.tick() for _ in range(3)]
+    assert states[-1].mode == "fallback" and states[-1].fallback
+    assert "left: tracking lost" in rig.node.fallback_cause
+    rig.left_valid, rig.left_tracked = True, True
+    rig.run(rig.node.ssm.fallback_recovery_time + 3 * DT)
+    assert rig.safety.mode == "normal"
+
+
+def test_left_hand_lost_close_to_the_arm_falls_back_at_once():
+    rig = Rig()
+    rig.hand = rig.tool() + np.array([1.0, -0.3, 0.2])
+    rig.left = rig.tool() + np.array([0.35, 0.0, 0.05])
+    rig.run(0.5)
+    rig.left_valid, rig.left_tracked = False, False
+    s = rig.tick()
+    assert s.mode == "fallback" and s.stop
+    assert "left: tracking lost" in s.reason and "inside S_p" in s.reason
+
+
+def test_lost_hand_grace_is_shorter_when_the_arm_moves_fast():
+    rig = Rig()
+    rig.left = rig.tool() + np.array([1.2, 0.5, 0.2])
+    rig.run(0.3)
+    rig.left_valid, rig.left_tracked = False, False
+    rig.tick()
+    still = lost_margin(rig, "left")[0]
+    rig.joints["shoulder_lift"] += 0.5
+    rig.tick()
+    moving = lost_margin(rig, "left", rig.t - DT)[0]
+    assert moving < still
+
+
+def test_lost_hand_model_fallback_restores_the_old_behavior():
+    rig = Rig(ssm={"lost_hand_model": "fallback"})
+    rig.hand = rig.tool() + np.array([1.0, -0.3, 0.2])
+    rig.left = rig.tool() + np.array([1.2, 0.5, 0.2])
+    rig.run(0.5)
+    rig.left_valid, rig.left_tracked = False, False
+    assert rig.tick().mode == "fallback"
+
+
+def test_hand_never_valid_since_startup_stays_conservative():
+    rig = Rig()
+    rig.hand = rig.tool() + np.array([1.0, -0.3, 0.2])
+    rig.left = rig.tool() + np.array([1.2, 0.5, 0.2])
+    rig.left_valid = False
+    rig.run(1.0)
+    assert rig.safety.mode == "fallback"
+    assert "left: tracking lost" in rig.safety.reason
+
+
+def test_active_hand_ignores_the_other_hands_tracking_loss():
+    rig = Rig(ssm={"active_hand": "right"})
+    rig.hand = rig.tool() + np.array([1.0, -0.3, 0.2])
+    rig.left = rig.tool() + np.array([0.35, 0.0, 0.05])
+    rig.run(0.5)
+    rig.left_valid, rig.left_tracked = False, False
+    states = rig.run(2.0)
+    assert all(st.mode == "normal" and not st.fallback for st in states)
+    rig.left_valid, rig.left_tracked = True, True
+    rig.left = rig.tool() + np.array([0.10, 0.0, 0.0])
+    assert rig.tick().stop
+    rig.left = rig.tool() + np.array([1.2, 0.5, 0.2])
+    rig.run(0.3)
+    rig.hand = rig.tool() + np.array([0.35, 0.0, 0.05])
+    rig.run(0.3)
+    rig.hand_valid, rig.hand_tracked = False, False
+    assert rig.tick().mode == "fallback"
+
+
+def test_invalid_config_values_are_rejected():
+    with pytest.raises(ValueError):
+        load_ssm_config({"lost_hand_model": "ignore"})
+    with pytest.raises(ValueError):
+        load_ssm_config({"active_hand": "none"})
 
 
 def test_latency_spike_falls_back_and_recovers():
@@ -289,7 +402,19 @@ def test_covariance_too_large_falls_back():
     rig.run(0.3)
     old, COV = COV, np.diag([0.2 ** 2] * 3 + [0.1] * 3).tolist()
     try:
+        s = rig.tick()
+        assert s.mode == "normal" and "reachable set" in s.reason
+        rig.hand = rig.tool() + np.array([0.3, 0.0, 0.1])
+        rig.run(0.3)
         assert rig.tick().mode == "fallback"
+    finally:
+        COV = old
+    rig = Rig(ssm={"lost_hand_model": "fallback"})
+    rig.hand = rig.tool() + np.array([0.9, 0.0, 0.2])
+    rig.run(0.3)
+    COV = np.diag([0.2 ** 2] * 3 + [0.1] * 3).tolist()
+    try:
+        assert "covariance" in rig.tick().reason
     finally:
         COV = old
 
@@ -333,8 +458,14 @@ def test_full_handover_sequence():
     assert not rig.safety.stop
 
     rig.joints["wrist_flex"] += 3.0
+    s = rig.tick()
+    assert not s.stop and "pulled" in s.reason
+    rig.hand = target + np.array([0.6, 0.0, 0.15])
+    rig.tick()
+    rig.joints["wrist_flex"] += 3.0
     assert rig.tick().stop
     assert not rig.tick().stop
+    rig.hand = target + np.array([0.02, 0.0, 0.01])
 
     opening = ArmGoal("g-open", "gripper", gripper=100.0)
     rig.tick((Topic.ARM_GOAL, opening))
@@ -472,3 +603,108 @@ def test_retreat_holds_next_to_the_hand_and_survives_a_short_dropout():
     rig.run(rig.node.ssm.fallback_recovery_time + 3 * DT)
     s = rig.safety
     assert s.mode == "retreat" and not s.stop
+
+
+def to_monitored_stop(rig, side="right"):
+    target = rig.tool()
+    rig.hand = target + np.array([0.6, 0.0, 0.15])
+    rig.run(0.6)
+    goal = HandoverGoal("h5", ToolTarget(target.tolist()), side=side)
+    rig.tick((Topic.HANDOVER_GOAL, goal))
+    rig.run(rig.node.ssm.standstill_time + 3 * DT)
+    assert rig.safety.mode == "monitored_stop"
+    return target
+
+
+def test_fingertips_not_the_palm_trigger_the_release():
+    rig = Rig()
+    target = to_monitored_stop(rig)
+    dwell = rig.node.handover.release_dwell
+    rig.hand = target + np.array([0.13, 0.0, 0.0])
+    rig.tips = np.array([-0.12, 0.0, 0.0])
+    states = rig.run(dwell - 2 * DT)
+    assert all(st.mode == "monitored_stop" and not st.stop for st in states)
+    progress = [st.release_progress for st in states]
+    assert progress == sorted(progress) and 0.5 < progress[-1] < 1.0
+    assert states[-1].min_distance is not None and np.isfinite(states[-1].min_distance)
+    rig.run(4 * DT)
+    assert rig.safety.mode == "release"
+    assert rig.node.modes.release_cause == "fingertips"
+
+    rig = Rig()
+    target = to_monitored_stop(rig)
+    rig.hand = target + np.array([0.01, 0.0, 0.0])
+    rig.tips = np.array([0.12, 0.0, 0.05])
+    states = rig.run(1.0)
+    assert all(st.mode == "monitored_stop" and st.release_progress == 0.0 for st in states)
+
+
+def test_fingertip_dwell_restarts_when_the_fingers_leave():
+    rig = Rig()
+    target = to_monitored_stop(rig)
+    rig.hand = target + np.array([0.13, 0.0, 0.0])
+    rig.tips = np.array([-0.12, 0.0, 0.0])
+    rig.run(rig.node.handover.release_dwell - 3 * DT)
+    rig.tips = np.zeros(3)
+    rig.tick()
+    rig.tips = np.array([-0.12, 0.0, 0.0])
+    states = rig.run(rig.node.handover.release_dwell - 3 * DT)
+    assert all(st.mode == "monitored_stop" for st in states)
+
+
+def test_tug_with_the_hand_at_the_cube_releases_instead_of_stopping():
+    rig = Rig()
+    target = to_monitored_stop(rig)
+    rig.hand = target + np.array([0.10, 0.0, 0.0])
+    rig.tips = np.array([0.10, 0.0, 0.0])
+    rig.run(0.3)
+    assert rig.safety.mode == "monitored_stop"
+    rig.joints["wrist_flex"] += 0.7
+    s = rig.tick()
+    assert s.mode == "release" and not s.stop
+    assert rig.node.modes.release_cause == "tug"
+
+
+def test_motion_without_a_hand_near_stays_a_stop():
+    rig = Rig()
+    target = to_monitored_stop(rig)
+    rig.hand = target + np.array([0.30, 0.0, 0.0])
+    rig.run(0.2)
+    rig.joints["wrist_flex"] += 0.7
+    s = rig.tick()
+    assert s.mode == "monitored_stop" and s.stop
+    assert "no hand at the target" not in s.reason and "arm moving" in s.reason
+
+
+def test_gripper_pulled_closed_with_the_hand_near_is_a_tug():
+    rig = Rig()
+    target = to_monitored_stop(rig)
+    rig.hand = target + np.array([0.08, 0.0, 0.0])
+    rig.tips = np.array([0.1, 0.0, 0.0])
+    rig.run(0.2)
+    rig.joints["gripper"] = 3.0
+    s = rig.tick()
+    assert s.mode == "release" and not s.stop
+    rig.joints["gripper"] = 90.0
+    assert rig.tick().mode == "retreat"
+
+
+def test_gripper_opened_in_monitored_stop_moves_on_to_retreat():
+    rig = Rig()
+    to_monitored_stop(rig)
+    rig.joints["gripper"] = 70.0
+    rig.tick()
+    rig.joints["gripper"] = 90.0
+    assert rig.tick().mode in ("release", "retreat")
+    assert rig.tick().mode == "retreat"
+
+
+def test_lost_hand_in_monitored_stop_holds_and_does_not_release():
+    rig = Rig()
+    target = to_monitored_stop(rig)
+    rig.hand = target + np.array([0.05, 0.0, 0.0])
+    rig.tips = np.array([-0.04, 0.0, 0.0])
+    rig.hand_valid, rig.hand_tracked = False, False
+    rig.joints["wrist_flex"] += 0.7
+    s = rig.tick()
+    assert s.mode == "monitored_stop" and s.stop

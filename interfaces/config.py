@@ -74,6 +74,14 @@ class SsmConfig:
     standstill_time: float
     handover_position_tolerance: float
     gripper_open_threshold: float
+    lost_hand_model: str
+    active_hand: str
+
+    def __post_init__(self):
+        if self.lost_hand_model not in ("reachable_set", "fallback"):
+            raise ValueError(f"ssm.lost_hand_model must be reachable_set or fallback, not {self.lost_hand_model!r}")
+        if self.active_hand not in ("both", "left", "right"):
+            raise ValueError(f"ssm.active_hand must be both, left or right, not {self.active_hand!r}")
 
 
 @dataclass(frozen=True)
@@ -93,6 +101,9 @@ class Region:
 class HandoverConfig:
     handover_radius: float
     release_dwell: float
+    near_radius: float
+    tug_gripper_speed: float
+    taken_memory: float
     predict_horizon: float
     standoff: float
     pitch: float
