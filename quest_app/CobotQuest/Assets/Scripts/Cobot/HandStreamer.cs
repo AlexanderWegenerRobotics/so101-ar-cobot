@@ -4,6 +4,14 @@ using UnityEngine;
 
 namespace Cobot
 {
+    /// <summary>
+    /// Streams both hands as HandSample on the hand topic. Two stamps per sample, both on the QuestClock:
+    /// quest_pose_stamp is the time the runtime gives for the joint poses (HandState.SampleTimeStamp; with
+    /// Step.Render on OpenXR this is the predicted display time, i.e. in the future), quest_stamp is the capture time
+    /// used for latency: the pose stamp if it is not ahead of the moment the pose was read, otherwise the read time.
+    /// The pipeline delay before the read (camera to pose) is not visible here; the PC adds it as tracking_latency
+    /// (measured offline). Velocity is differenced over the pose stamps, which match the poses.
+    /// </summary>
     public class HandStreamer : MonoBehaviour
     {
         [SerializeField] WorldAnchor anchor;
@@ -61,6 +69,7 @@ namespace Cobot
             public Vector3 palmWorld;
             public bool tracked;
             public double captureStamp;
+            public double poseStamp;
             public double lastSentStamp = double.NaN;
             public float lastSendTime = -1f;
             public long seq;
@@ -98,13 +107,13 @@ namespace Cobot
             {
                 if (now - h.lastSendTime < minInterval)
                     continue;
-                if (h.tracked && h.captureStamp == h.lastSentStamp)
+                if (h.tracked && h.poseStamp == h.lastSentStamp)
                     continue;
                 if (!h.tracked && now - h.lastSendTime < 1f / rateHz)
                     continue;
                 Send(bridge, h);
                 h.lastSendTime = now;
-                h.lastSentStamp = h.tracked ? h.captureStamp : double.NaN;
+                h.lastSentStamp = h.tracked ? h.poseStamp : double.NaN;
             }
         }
 
@@ -153,14 +162,15 @@ namespace Cobot
                 h.velocity.Reset();
                 return;
             }
-            h.captureStamp = CaptureStamp(h);
-            h.velocity.Add(h.captureStamp, h.palmWorld.x, h.palmWorld.y, h.palmWorld.z);
+            var read = QuestClock.Now();
+            h.poseStamp = PoseStamp(h, read);
+            h.captureStamp = HandStamps.Capture(h.poseStamp, read);
+            h.velocity.Add(h.poseStamp, h.palmWorld.x, h.palmWorld.y, h.palmWorld.z);
             LastTrackedTime = Time.unscaledTime;
         }
 
-        double CaptureStamp(TrackedHand h)
+        double PoseStamp(TrackedHand h, double now)
         {
-            var now = QuestClock.Now();
             if (!QuestClock.UsesXrClock)
                 return now;
             var side = h.side == "left" ? OVRPlugin.Hand.HandLeft : OVRPlugin.Hand.HandRight;
@@ -221,6 +231,7 @@ namespace Cobot
                 msg["velocity"] = null;
             }
             msg["quest_stamp"] = h.captureStamp;
+            msg["quest_pose_stamp"] = h.poseStamp;
             msg["confidence"] = Confidence(h.hand);
             bridge.Publish(Topics.Hand, msg);
         }

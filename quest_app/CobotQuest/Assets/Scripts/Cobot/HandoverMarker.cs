@@ -5,20 +5,22 @@ namespace Cobot
 {
     /// <summary>
     /// AR marker at the proposed handover point from handover/goal (base frame, placed under the WorldAnchor like
-    /// everything else). The color and label follow the supervisor mode from safety: arm moving (from the moment the
-    /// goal arrives), reach in (monitored stop and no safety stop), releasing. Fallback, a safety stop in monitored
-    /// stop or stale safety data shows WAIT, never REACH IN.
+    /// everything else). State and text come from HandoverMarkerLogic (Cobot.Core): ARM MOVING, REACH IN (fingers to
+    /// the cube, the gripper opens by itself), HOLD with a ring that fills with safety.release_progress, RELEASING,
+    /// TAKEN for a moment after the retreat begins, WAIT in fallback, on a safety stop in monitored stop or on stale
+    /// safety data. The ring radius is handover_radius (config/handover.yaml, fingertips).
     /// </summary>
     public class HandoverMarker : MonoBehaviour
     {
         [SerializeField] WorldAnchor anchor;
-        [SerializeField] float handoverRadius = 0.04f;
+        [SerializeField] float handoverRadius = 0.06f;
         [SerializeField] float pointRadius = 0.012f;
         [SerializeField] float labelHeight = 0.06f;
         [SerializeField] float maxSafetyAge = 0.5f;
         [SerializeField] Color movingColor = new Color(1f, 0.6f, 0.1f);
         [SerializeField] Color safeColor = new Color(0.2f, 0.85f, 0.35f);
         [SerializeField] Color releasingColor = new Color(0.3f, 1f, 0.9f);
+        [SerializeField] Color takenColor = new Color(0.4f, 0.75f, 1f);
         [SerializeField] Color holdColor = new Color(0.6f, 0.6f, 0.6f);
 
         const int RingSegments = 48;
@@ -27,6 +29,7 @@ namespace Cobot
         Transform point;
         LineRenderer ring;
         LineRenderer drop;
+        LineRenderer progressArc;
         TextMesh label;
         Material pointMat;
         Material lineMat;
@@ -38,7 +41,9 @@ namespace Cobot
         Vector3 target;
         string mode;
         bool stop = true;
+        double? releaseProgress;
         float safetyTime = float.NegativeInfinity;
+        readonly ModeTimer modeTimer = new ModeTimer();
 
         public HandoverMarkerState State { get; private set; } = HandoverMarkerState.Hidden;
         public string GoalId => goalId;
@@ -81,6 +86,9 @@ namespace Cobot
         {
             mode = (string)msg["mode"] ?? HandoverMarkerLogic.Normal;
             stop = msg["stop"]?.Type != JTokenType.Boolean || (bool)msg["stop"];
+            var progress = msg["release_progress"];
+            releaseProgress = progress != null && (progress.Type == JTokenType.Float || progress.Type == JTokenType.Integer)
+                ? (double?)(double)progress : null;
             safetyTime = Time.unscaledTime;
         }
 
@@ -113,6 +121,10 @@ namespace Cobot
             drop = MakeLine("drop", 2, false);
             drop.useWorldSpace = false;
 
+            progressArc = MakeLine("progress", RingSegments + 1, false);
+            progressArc.widthMultiplier = 0.008f;
+            progressArc.positionCount = 0;
+
             var labelGo = new GameObject("label");
             labelGo.transform.SetParent(root, false);
             label = labelGo.AddComponent<TextMesh>();
@@ -144,7 +156,9 @@ namespace Cobot
         void Update()
         {
             var age = Time.unscaledTime - safetyTime;
-            State = HandoverMarkerLogic.Evaluate(goalActive, hasTarget, mode, stop, age, maxSafetyAge);
+            var modeAge = modeTimer.Update(mode, Time.unscaledTime);
+            var progress = HandoverMarkerLogic.Progress(releaseProgress);
+            State = HandoverMarkerLogic.Evaluate(goalActive, hasTarget, mode, stop, age, maxSafetyAge, progress, modeAge);
             var visible = State != HandoverMarkerState.Hidden && anchor != null;
             if (root.gameObject.activeSelf != visible)
                 root.gameObject.SetActive(visible);
@@ -158,43 +172,63 @@ namespace Cobot
             drop.SetPosition(1, new Vector3(0f, tableY, 0f));
 
             Color color;
-            string text;
             float pulse;
             switch (State)
             {
                 case HandoverMarkerState.ArmMoving:
                     color = movingColor;
-                    text = "ARM MOVING\nwait";
                     pulse = 1f;
                     break;
-                case HandoverMarkerState.SafeToReach:
+                case HandoverMarkerState.ReachIn:
                     color = safeColor;
-                    text = "REACH IN";
                     pulse = Pulse(3f, 0.15f);
+                    break;
+                case HandoverMarkerState.Hold:
+                    color = safeColor;
+                    pulse = 1f;
                     break;
                 case HandoverMarkerState.Releasing:
                     color = releasingColor;
-                    text = "RELEASING";
                     pulse = Pulse(10f, 0.3f);
+                    break;
+                case HandoverMarkerState.Taken:
+                    color = takenColor;
+                    pulse = 1f;
                     break;
                 default:
                     color = holdColor;
-                    text = "WAIT";
                     pulse = 1f;
                     break;
             }
+            var text = HandoverMarkerLogic.Label(State);
+            var fill = State == HandoverMarkerState.Hold ? (float)progress
+                : State == HandoverMarkerState.Releasing || State == HandoverMarkerState.Taken ? 1f : 0f;
+            SetProgress(fill);
 
             pointMat.color = new Color(color.r, color.g, color.b, 0.9f);
             lineMat.color = color;
             ring.transform.localScale = Vector3.one * pulse;
             drop.widthMultiplier = 0.0015f;
             label.color = color;
-            label.text = text;
+            var cut = text.IndexOf('\n');
+            label.text = cut < 0 ? text : text.Substring(0, cut) + "\n<size=40>" + text.Substring(cut + 1) + "</size>";
             label.transform.localPosition = new Vector3(0f, labelHeight, 0f);
             if (head != null)
             {
                 var p = label.transform.position;
                 label.transform.rotation = Quaternion.LookRotation(p - head.position, Vector3.up);
+            }
+        }
+
+        void SetProgress(float fill)
+        {
+            var n = Mathf.RoundToInt(Mathf.Clamp01(fill) * RingSegments);
+            progressArc.positionCount = n > 0 ? n + 1 : 0;
+            var r = handoverRadius * 1.25f;
+            for (var i = 0; i <= n && n > 0; i++)
+            {
+                var a = Mathf.PI * 0.5f - i / (float)RingSegments * Mathf.PI * 2f;
+                progressArc.SetPosition(i, new Vector3(Mathf.Cos(a) * r, 0f, Mathf.Sin(a) * r));
             }
         }
 

@@ -4,16 +4,23 @@ namespace Cobot
     {
         Hidden,
         ArmMoving,
-        SafeToReach,
-        Releasing,
+        ReachIn,
         Hold,
+        Releasing,
+        Taken,
+        Wait,
     }
 
     /// <summary>
-    /// Marker state from the latest HandoverGoal and SafetyState (docs/interfaces.md, "Supervisor modes").
-    /// Arm moving from the moment the goal arrives (the supervisor switches to handover_approach right away).
-    /// SafeToReach only in monitored_stop while safety.stop is false (stop there means the arm was measured moving).
-    /// Never shows SafeToReach on stale or missing safety data, or in fallback; those show Hold instead.
+    /// Marker state from the latest HandoverGoal and SafetyState (docs/interfaces.md, "Supervisor modes"), and the
+    /// text that tells the operator what to do.
+    ///   ArmMoving  goal active, mode normal or handover_approach (the arm is on its way)
+    ///   ReachIn    monitored_stop, no safety stop, no fingertip at the cube yet (release_progress 0)
+    ///   Hold       monitored_stop, no safety stop, fingertips at the cube, dwell running (release_progress 0..1)
+    ///   Releasing  release (the gripper opens)
+    ///   Taken      retreat, for TakenTime seconds after it began, then hidden
+    ///   Wait       fallback, a safety stop in monitored_stop (arm measured moving with no hand at the cube),
+    ///              stale or missing safety data, or an unknown mode. Never ReachIn or Hold in those cases.
     /// The marker is guidance only, the supervisor decides what is safe.
     /// </summary>
     public static class HandoverMarkerLogic
@@ -25,26 +32,77 @@ namespace Cobot
         public const string Retreat = "retreat";
         public const string Fallback = "fallback";
 
-        public static HandoverMarkerState Evaluate(bool goalActive, bool hasTarget, string mode, bool stop, double safetyAge, double maxSafetyAge)
+        public const double TakenTime = 1.5;
+
+        public static HandoverMarkerState Evaluate(bool goalActive, bool hasTarget, string mode, bool stop, double safetyAge,
+            double maxSafetyAge, double releaseProgress = 0.0, double modeAge = double.PositiveInfinity)
         {
             if (!goalActive || !hasTarget)
                 return HandoverMarkerState.Hidden;
             if (mode == null || double.IsNaN(safetyAge) || safetyAge > maxSafetyAge)
-                return HandoverMarkerState.Hold;
+                return HandoverMarkerState.Wait;
             switch (mode)
             {
                 case Normal:
                 case HandoverApproach:
                     return HandoverMarkerState.ArmMoving;
                 case MonitoredStop:
-                    return stop ? HandoverMarkerState.Hold : HandoverMarkerState.SafeToReach;
+                    if (stop)
+                        return HandoverMarkerState.Wait;
+                    return releaseProgress > 0.0 ? HandoverMarkerState.Hold : HandoverMarkerState.ReachIn;
                 case Release:
                     return HandoverMarkerState.Releasing;
                 case Retreat:
-                    return HandoverMarkerState.Hidden;
+                    return modeAge < TakenTime ? HandoverMarkerState.Taken : HandoverMarkerState.Hidden;
                 default:
-                    return HandoverMarkerState.Hold;
+                    return HandoverMarkerState.Wait;
             }
+        }
+
+        public static string Label(HandoverMarkerState state)
+        {
+            switch (state)
+            {
+                case HandoverMarkerState.ArmMoving:
+                    return "ARM MOVING\nwait until it stops";
+                case HandoverMarkerState.ReachIn:
+                    return "REACH IN\nput your fingers at the cube\nthe gripper opens by itself, don't pull";
+                case HandoverMarkerState.Hold:
+                    return "HOLD\nkeep your fingers there";
+                case HandoverMarkerState.Releasing:
+                    return "RELEASING\ntake the cube";
+                case HandoverMarkerState.Taken:
+                    return "TAKEN";
+                case HandoverMarkerState.Wait:
+                    return "WAIT";
+                default:
+                    return "";
+            }
+        }
+
+        /// <summary>Clamped dwell progress for the ring, 0 when the field is missing.</summary>
+        public static double Progress(double? releaseProgress)
+        {
+            if (!releaseProgress.HasValue || double.IsNaN(releaseProgress.Value))
+                return 0.0;
+            return releaseProgress.Value < 0.0 ? 0.0 : releaseProgress.Value > 1.0 ? 1.0 : releaseProgress.Value;
+        }
+    }
+
+    /// <summary>How long the supervisor has been in its current mode, on the Quest's clock.</summary>
+    public class ModeTimer
+    {
+        string mode;
+        double since;
+
+        public double Update(string current, double now)
+        {
+            if (current != mode)
+            {
+                mode = current;
+                since = now;
+            }
+            return now - since;
         }
     }
 }

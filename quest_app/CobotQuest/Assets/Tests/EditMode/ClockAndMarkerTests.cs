@@ -61,17 +61,35 @@ namespace Cobot.Tests
 
     public class HandoverMarkerLogicTests
     {
-        static HandoverMarkerState Eval(string mode, bool active = true, double age = 0.05, bool stop = false) =>
-            HandoverMarkerLogic.Evaluate(active, true, mode, stop, age, 0.5);
+        static HandoverMarkerState Eval(string mode, bool active = true, double age = 0.05, bool stop = false,
+            double progress = 0.0, double modeAge = 10.0) =>
+            HandoverMarkerLogic.Evaluate(active, true, mode, stop, age, 0.5, progress, modeAge);
 
         [Test]
         public void ModesMapToMarkerStates()
         {
             Assert.AreEqual(HandoverMarkerState.ArmMoving, Eval("normal"));
             Assert.AreEqual(HandoverMarkerState.ArmMoving, Eval("handover_approach"));
-            Assert.AreEqual(HandoverMarkerState.SafeToReach, Eval("monitored_stop"));
+            Assert.AreEqual(HandoverMarkerState.ReachIn, Eval("monitored_stop"));
             Assert.AreEqual(HandoverMarkerState.Releasing, Eval("release"));
             Assert.AreEqual(HandoverMarkerState.Hidden, Eval("retreat"));
+        }
+
+        [Test]
+        public void FingertipDwellShowsHold()
+        {
+            Assert.AreEqual(HandoverMarkerState.Hold, Eval("monitored_stop", progress: 0.4));
+            Assert.AreEqual(HandoverMarkerState.ReachIn, Eval("monitored_stop", progress: 0.0));
+            Assert.AreEqual(HandoverMarkerState.Wait, Eval("monitored_stop", progress: 0.4, stop: true));
+        }
+
+        [Test]
+        public void TakenShowsBrieflyThenHides()
+        {
+            Assert.AreEqual(HandoverMarkerState.Taken, Eval("retreat", modeAge: 0.2));
+            Assert.AreEqual(HandoverMarkerState.Taken, Eval("retreat", modeAge: HandoverMarkerLogic.TakenTime - 0.01));
+            Assert.AreEqual(HandoverMarkerState.Hidden, Eval("retreat", modeAge: HandoverMarkerLogic.TakenTime + 0.01));
+            Assert.AreEqual(HandoverMarkerState.Hidden, Eval("retreat", active: false, modeAge: 0.2));
         }
 
         [Test]
@@ -82,21 +100,55 @@ namespace Cobot.Tests
         }
 
         [Test]
-        public void FallbackStaleOrUnknownNeverSaysSafe()
+        public void FallbackStaleOrUnknownSaysWait()
         {
-            Assert.AreEqual(HandoverMarkerState.Hold, Eval("fallback"));
-            Assert.AreEqual(HandoverMarkerState.Hold, Eval("monitored_stop", age: 2.0));
-            Assert.AreEqual(HandoverMarkerState.Hold, Eval("monitored_stop", age: double.NaN));
-            Assert.AreEqual(HandoverMarkerState.Hold, Eval(null));
-            Assert.AreEqual(HandoverMarkerState.Hold, Eval("something_new"));
+            Assert.AreEqual(HandoverMarkerState.Wait, Eval("fallback"));
+            Assert.AreEqual(HandoverMarkerState.Wait, Eval("monitored_stop", age: 2.0));
+            Assert.AreEqual(HandoverMarkerState.Wait, Eval("monitored_stop", age: double.NaN, progress: 0.5));
+            Assert.AreEqual(HandoverMarkerState.Wait, Eval(null));
+            Assert.AreEqual(HandoverMarkerState.Wait, Eval("something_new"));
         }
 
         [Test]
         public void ReachInOnlyWithoutSafetyStop()
         {
-            Assert.AreEqual(HandoverMarkerState.Hold, Eval("monitored_stop", stop: true));
-            Assert.AreEqual(HandoverMarkerState.SafeToReach, Eval("monitored_stop", stop: false));
+            Assert.AreEqual(HandoverMarkerState.Wait, Eval("monitored_stop", stop: true));
+            Assert.AreEqual(HandoverMarkerState.ReachIn, Eval("monitored_stop", stop: false));
             Assert.AreEqual(HandoverMarkerState.ArmMoving, Eval("handover_approach", stop: true));
+        }
+
+        [Test]
+        public void LabelsSayWhatToDo()
+        {
+            StringAssert.StartsWith("REACH IN", HandoverMarkerLogic.Label(HandoverMarkerState.ReachIn));
+            StringAssert.Contains("fingers", HandoverMarkerLogic.Label(HandoverMarkerState.ReachIn));
+            StringAssert.Contains("don't pull", HandoverMarkerLogic.Label(HandoverMarkerState.ReachIn));
+            StringAssert.StartsWith("HOLD", HandoverMarkerLogic.Label(HandoverMarkerState.Hold));
+            StringAssert.StartsWith("ARM MOVING", HandoverMarkerLogic.Label(HandoverMarkerState.ArmMoving));
+            StringAssert.StartsWith("RELEASING", HandoverMarkerLogic.Label(HandoverMarkerState.Releasing));
+            Assert.AreEqual("TAKEN", HandoverMarkerLogic.Label(HandoverMarkerState.Taken));
+            Assert.AreEqual("WAIT", HandoverMarkerLogic.Label(HandoverMarkerState.Wait));
+            Assert.AreEqual("", HandoverMarkerLogic.Label(HandoverMarkerState.Hidden));
+        }
+
+        [Test]
+        public void ProgressIsClampedAndMissingIsZero()
+        {
+            Assert.AreEqual(0.0, HandoverMarkerLogic.Progress(null));
+            Assert.AreEqual(0.0, HandoverMarkerLogic.Progress(double.NaN));
+            Assert.AreEqual(0.0, HandoverMarkerLogic.Progress(-0.2));
+            Assert.AreEqual(1.0, HandoverMarkerLogic.Progress(1.4));
+            Assert.AreEqual(0.25, HandoverMarkerLogic.Progress(0.25), 1e-12);
+        }
+
+        [Test]
+        public void ModeTimerRestartsOnModeChange()
+        {
+            var timer = new ModeTimer();
+            Assert.AreEqual(0.0, timer.Update("release", 10.0), 1e-12);
+            Assert.AreEqual(0.5, timer.Update("release", 10.5), 1e-12);
+            Assert.AreEqual(0.0, timer.Update("retreat", 11.0), 1e-12);
+            Assert.AreEqual(1.0, timer.Update("retreat", 12.0), 1e-12);
         }
     }
 
@@ -110,6 +162,29 @@ namespace Cobot.Tests
             Assert.AreEqual("handover", ScenarioSwitch.Next(null));
             Assert.AreEqual("SORTING", ScenarioSwitch.Label(null));
             Assert.AreEqual("HANDOVER", ScenarioSwitch.Label("handover"));
+        }
+    }
+
+    public class HandStampsTests
+    {
+        [Test]
+        public void PredictedPoseStampFallsBackToTheReadTime()
+        {
+            Assert.AreEqual(100.0, HandStamps.Capture(100.025, 100.0), 1e-12);
+        }
+
+        [Test]
+        public void PastPoseStampIsTheCaptureTime()
+        {
+            Assert.AreEqual(99.98, HandStamps.Capture(99.98, 100.0), 1e-12);
+            Assert.AreEqual(100.0, HandStamps.Capture(100.0, 100.0), 1e-12);
+        }
+
+        [Test]
+        public void MissingPoseStampUsesTheReadTime()
+        {
+            Assert.AreEqual(100.0, HandStamps.Capture(0.0, 100.0), 1e-12);
+            Assert.AreEqual(100.0, HandStamps.Capture(double.NaN, 100.0), 1e-12);
         }
     }
 }
