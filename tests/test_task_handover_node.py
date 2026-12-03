@@ -117,14 +117,17 @@ def test_full_handover_through_the_node(node, tmp_path):
     g = last_goal(n)
     assert g.kind == "pose" and g.target is goals[0].target
     reply(n)
-    assert n.handover.phase.value == "monitored_stop"
-    assert n.pub.of(Topic.TASK_STATE)[-1].robot_step == "handover_monitored_stop"
+    assert n.handover.phase.value == "approach"
+    pump(n, safety("handover_approach"))
+    assert last_goal(n) is g and n.handover.phase.value == "approach"
 
     pump(n, safety("monitored_stop"))
+    assert n.handover.phase.value == "monitored_stop"
+    assert n.pub.of(Topic.TASK_STATE)[-1].robot_step == "handover_monitored_stop"
     assert last_goal(n) is g
     pump(n, safety("release"))
     g = last_goal(n)
-    assert g.kind == "gripper" and g.gripper == node_mod.GRIPPER_OPEN
+    assert g.kind == "gripper" and g.gripper == n.handover.gripper_open > 60.0
     reply(n)
     pump(n, safety("retreat"))
     assert n.tracks[11].status == "done" and n.tracks[11].handed
@@ -194,3 +197,72 @@ def test_scenario_switch(node):
     assert n.scenario == "handover" and n.trial_pending is False
     assert n.metrics.scenario == "handover" and n.metrics.trial == 2
     assert n.plan is None
+
+
+def to_monitored_stop(n):
+    pump(n, (Topic.OBJECTS, objects()))
+    pump(n, (Topic.OPERATOR_COMMAND, OperatorCommand(kind="select_object", tag_id=11)))
+    pump(n)
+    for _ in range(3):
+        reply(n)
+    pump(n, arm_state(n, 20.0), (Topic.HAND_STATE, HandState("right", True, position=[0.50, 0.0, 0.12],
+                                                          velocity=[0.0, 0.0, 0.0])))
+    time.sleep(0.2)
+    pump(n)
+    pump(n)
+    pump(n, safety("handover_approach"))
+    reply(n)
+    pump(n, safety("monitored_stop"))
+    assert n.handover.phase.value == "monitored_stop"
+
+
+def rejected(n, goal, mode):
+    pump(n, (Topic.ARM_STATUS, GoalStatus(goal.goal_id, "rejected", reason=mode)))
+
+
+def test_pause_resume_in_monitored_stop_sends_no_motion(node):
+    n = node
+    to_monitored_stop(n)
+    before = len(n.pub.of(Topic.ARM_GOAL))
+    pump(n, (Topic.OPERATOR_COMMAND, OperatorCommand(kind="pause")))
+    pump(n, (Topic.OPERATOR_COMMAND, OperatorCommand(kind="start")), safety("monitored_stop"))
+    kinds = [g.kind for g in n.pub.of(Topic.ARM_GOAL)[before:]]
+    assert kinds == ["stop"]
+    assert n.handover.phase.value == "monitored_stop" and n.job is not None
+
+
+def test_goal_held_in_monitored_stop_is_resent_not_failed(node):
+    n = node
+    to_monitored_stop(n)
+    pump(n, (Topic.OPERATOR_COMMAND, OperatorCommand(kind="reset_scene")), safety("monitored_stop"))
+    home = last_goal(n)
+    assert home.kind == "home" and n.reset_goal == home.goal_id
+    assert not n.pub.of(Topic.HANDOVER_GOAL)[-1].active
+    rejected(n, home, "monitored_stop")
+    pump(n, safety("monitored_stop"))
+    assert n.reset_goal == home.goal_id and n.reset_world_at is None
+    assert last_goal(n) is home
+    pump(n, safety("normal"))
+    assert n.pub.of(Topic.ARM_GOAL)[-1].goal_id == home.goal_id
+    pump(n, (Topic.ARM_STATUS, GoalStatus(home.goal_id, "succeeded")))
+    assert n.reset_goal is None and n.reset_world_at is not None
+
+
+def test_retreat_held_in_release_is_resent_and_handover_completes(node):
+    n = node
+    to_monitored_stop(n)
+    pump(n, safety("release"))
+    reply(n)
+    pump(n, safety("retreat"))
+    retreat = last_goal(n)
+    assert retreat.kind == "retreat"
+    pump(n, safety("release"), (Topic.ARM_STATUS, GoalStatus(retreat.goal_id, "rejected", reason="release")))
+    assert n.job is not None and n.handover.phase.value == "retreat"
+    pump(n, safety("retreat"))
+    assert n.pub.of(Topic.ARM_GOAL)[-1].goal_id == retreat.goal_id
+    for _ in range(5):
+        pump(n, (Topic.SAFETY, SafetyState(speed_scale=0.0, stop=True, zone="stop", mode="retreat")))
+    pump(n, (Topic.SAFETY, SafetyState(speed_scale=0.0, stop=True, zone="stop", mode="fallback", fallback=True)))
+    assert n.job is not None and n.handover.phase.value == "retreat"
+    reply(n)
+    assert n.job is None and not n.pub.of(Topic.HANDOVER_GOAL)[-1].active

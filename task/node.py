@@ -28,7 +28,7 @@ from interfaces.messages import (ArmGoal, ObjectTask, OperatorCommand, TaskState
 from interfaces.node import Node
 from interfaces.transforms import quat_to_matrix
 from task.allocator import HUMAN, ROBOT, Agent, Allocator, AllocatorConfig, Job
-from task.handover import HandoverMachine, Phase, handover_point, predict_hand, tool_target
+from task.handover import HOLD_REASONS, HandoverMachine, Phase, handover_point, predict_hand, tool_target
 from task.metrics import RunMetrics
 from task.trials import TrialLog
 from task.objects import load_objects, target_bin
@@ -160,9 +160,12 @@ class TaskManager(Node):
         self.hand_max_age = p.get("hand_max_age", 0.5)
         self.hand_state = {}
         self.safety_mode = "normal"
+        self.sent = {}
+        self.held = {}
         self.handover = HandoverMachine(self._goal, lambda g: self.publish(Topic.HANDOVER_GOAL, g), self._say,
                                         speed=p.get("handover_speed", 0.15), propose_time=p.get("propose_time", 0.5),
-                                        release_timeout=p.get("release_timeout", 20.0), gripper_open=GRIPPER_OPEN)
+                                        release_timeout=p.get("release_timeout", 20.0),
+                                        gripper_open=p.get("handover_gripper_open", 90.0))
         self.metrics = RunMetrics(self.log, p.get("metrics_dir"))
         self.log.info(f"task manager up, scenario {self.scenario}, mode {self.mode}, alpha {self.allocator.cfg.alpha}")
 
@@ -181,9 +184,33 @@ class TaskManager(Node):
     def _goal(self, kind, target=None, gripper=None, speed=None):
         self._ids += 1
         gid = f"task-{self._ids}"
-        self.publish(Topic.ARM_GOAL, ArmGoal(gid, kind, target=target, gripper=gripper,
-                                             max_speed=speed or self.speed, source="task"))
+        goal = ArmGoal(gid, kind, target=target, gripper=gripper, max_speed=speed or self.speed, source="task")
+        self.sent[gid] = goal
+        while len(self.sent) > 32:
+            self.sent.pop(next(iter(self.sent)))
+        if kind == "stop":
+            self.held.clear()
+        self.publish(Topic.ARM_GOAL, goal)
         return gid
+
+    def _on_hold(self, msg):
+        """The supervisor held an arm goal because it is in monitored_stop / release (only stop and opening the
+        gripper pass there). Not a failure: the approach goal counts as arrived (the machine handles that), any other
+        goal is sent again, with the same id, once the supervisor has left those modes. A later stop drops it."""
+        if msg.goal_id == self.handover.goal_id and self.handover.phase == Phase.APPROACH:
+            self.handover.on_status(msg.goal_id, msg.status, msg.reason)
+            return
+        goal = self.sent.get(msg.goal_id)
+        if goal is not None:
+            self.held[msg.goal_id] = goal
+            self.log.info(f"goal {msg.goal_id} ({goal.kind}) held by the supervisor in {msg.reason}, resending later")
+
+    def _resend_held(self):
+        if not self.held or self.safety_mode in HOLD_REASONS:
+            return
+        held, self.held = self.held, {}
+        for goal in held.values():
+            self.publish(Topic.ARM_GOAL, goal)
 
     def _say(self, text, level="info"):
         self.message = text
@@ -935,6 +962,9 @@ class TaskManager(Node):
                 self.metrics.safety(time.time(), msg, arm_busy=self.job is not None)
                 self.safety_mode = msg.mode
             elif topic == Topic.ARM_STATUS:
+                if msg.status == "rejected" and msg.reason in HOLD_REASONS:
+                    self._on_hold(msg)
+                    continue
                 if msg.goal_id == self.reset_goal and msg.status in ("succeeded", "failed", "rejected", "preempted"):
                     self._reset_arm_done(msg.status, msg.reason)
                     self.at_home = msg.status == "succeeded"
@@ -958,6 +988,7 @@ class TaskManager(Node):
                 self.hand[msg.side] = (msg, time.time())
                 if first and msg.tracked:
                     self.dirty = f"{msg.side} hand appeared"
+        self._resend_held()
         if not self.bin_pos:
             return
         if self.reset_world_at is not None and time.time() - self.reset_world_at > 1.0:

@@ -9,6 +9,12 @@ publishes the goal with `active: false`, which ends the handover in the supervis
 
 Phases: idle, select (a request is queued, the arm is free to pick it), pick, approach, monitored_stop, release,
 retreat. The machine never moves the handover point once it is locked.
+
+The phase after the approach is keyed on the supervisor's mode, not on the goal status: the approach goal succeeds
+as soon as the trajectory ends, while the supervisor still needs `ssm.standstill_time` of measured standstill at the
+point before it reports `monitored_stop`. In that gap the machine stays in `approach` and sends nothing. An arm goal
+the supervisor holds in `monitored_stop` / `release` comes back `rejected` with that mode as the reason; for the
+approach goal that means the arm already stands at the point, so it counts as arrived.
 """
 from enum import Enum
 
@@ -17,6 +23,7 @@ import numpy as np
 from interfaces.messages import HandoverGoal, SupervisorMode, ToolTarget
 
 GRIPPER_OPEN = 60.0
+HOLD_REASONS = (SupervisorMode.MONITORED_STOP.value, SupervisorMode.RELEASE.value)
 
 
 class Phase(str, Enum):
@@ -73,6 +80,7 @@ class HandoverMachine:
         self.goal_reason = ""
         self.since = None
         self.located_at = None
+        self.arrived_at = None
 
     @property
     def tag(self):
@@ -137,11 +145,17 @@ class HandoverMachine:
         return self.goal
 
     def on_status(self, goal_id, status, reason=""):
-        if goal_id is not None and goal_id == self.goal_id:
-            self.goal_status, self.goal_reason = status, reason
+        if goal_id is None or goal_id != self.goal_id:
+            return
+        if status == "rejected" and reason in HOLD_REASONS:
+            if self.phase != Phase.APPROACH:
+                return
+            status = "succeeded"
+        self.goal_status, self.goal_reason = status, reason
 
     def _send(self, kind, **kw):
         self.goal_status, self.goal_reason = None, ""
+        self.arrived_at = None
         self.goal_id = self.send_goal(kind, **kw)
 
     def _send_phase_goal(self):
@@ -178,9 +192,14 @@ class HandoverMachine:
             if st in ("failed", "rejected"):
                 return self.cancel(f"approach {st}: {self.goal_reason}")
             if st == "succeeded":
-                self.phase, self.since = Phase.MONITORED_STOP, t
-                self.say(f"handover: tag {self.tag} ready, reach in")
-                return "stopped"
+                if mode in (SupervisorMode.MONITORED_STOP, SupervisorMode.RELEASE):
+                    self.phase, self.since, self.arrived_at = Phase.MONITORED_STOP, t, None
+                    self.say(f"handover: tag {self.tag} ready, reach in")
+                    return "stopped"
+                if self.arrived_at is None:
+                    self.arrived_at = t
+                elif t - self.arrived_at > self.release_timeout:
+                    return self.cancel(f"arm at the point but no monitored stop within {self.release_timeout:.0f} s")
             return None
         if self.phase == Phase.MONITORED_STOP:
             if mode == SupervisorMode.RELEASE:

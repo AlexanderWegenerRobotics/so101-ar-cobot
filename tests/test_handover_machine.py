@@ -53,7 +53,11 @@ def to_stopped(m, t=0.0):
     m.on_status(gid, "accepted")
     assert m.step(t + 2, AP) is None
     m.on_status(gid, "succeeded")
-    assert m.step(t + 4, AP) == "stopped"
+    n = len(m.fake.goals)
+    assert m.step(t + 3.9, AP) is None
+    assert m.step(t + 3.95, AP) is None
+    assert m.phase == Phase.APPROACH and len(m.fake.goals) == n
+    assert m.step(t + 4, MS) == "stopped"
     assert m.phase == Phase.MONITORED_STOP
 
 
@@ -194,3 +198,35 @@ def test_abort_clears_marker(m):
     m.abort()
     assert not m.fake.published[-1].active
     assert m.phase == Phase.IDLE and m.queue == []
+
+
+def test_hold_rejection_of_the_approach_counts_as_arrived(m):
+    m.request(5)
+    m.begin_pick(0)
+    m.grasped(1)
+    m.locate(TARGET, 1)
+    m.step(2, N)
+    m.on_status(m.goal_id, "rejected", MS)
+    assert m.goal_status == "succeeded"
+    assert m.step(2.1, MS) == "stopped"
+
+
+def test_hold_rejection_in_later_phases_is_ignored(m):
+    to_stopped(m)
+    m.step(5, RE)
+    gid = m.goal_id
+    m.on_status(gid, "rejected", RE)
+    assert m.goal_status is None and m.phase == Phase.RELEASE
+
+
+def test_no_monitored_stop_after_arrival_cancels_after_timeout(m):
+    m.request(5)
+    m.begin_pick(0)
+    m.grasped(1)
+    m.locate(TARGET, 1)
+    m.step(2, N)
+    m.on_status(m.goal_id, "succeeded")
+    assert m.step(3, AP) is None
+    assert m.step(12, AP) is None
+    ev = m.step(13.5, AP)
+    assert ev[0] == "cancel" and "monitored stop" in ev[1]

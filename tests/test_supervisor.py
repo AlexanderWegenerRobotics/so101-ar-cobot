@@ -416,3 +416,59 @@ def test_human_uncertainty_is_taken_along_the_separation_line():
     across, _ = protective(np.diag([0.002 ** 2, 0.03 ** 2, 0.03 ** 2, 0.01, 0.01, 0.01]).tolist())
     k = rig.node.ssm.sigma_factor
     assert along - across == pytest.approx(k * (0.03 - 0.002), abs=0.01)
+
+
+def to_retreat(rig):
+    target = rig.tool()
+    rig.hand = target + np.array([0.6, 0.0, 0.15])
+    rig.run(0.6)
+    goal = HandoverGoal("h9", ToolTarget(target.tolist()), side="right")
+    rig.tick((Topic.HANDOVER_GOAL, goal))
+    rig.run(rig.node.ssm.standstill_time + 3 * DT)
+    assert rig.safety.mode == "monitored_stop"
+    rig.hand = target + np.array([0.02, 0.0, 0.0])
+    rig.run(rig.node.handover.release_dwell + 3 * DT)
+    assert rig.safety.mode == "release"
+    rig.joints["gripper"] = 80.0
+    assert rig.tick().mode == "retreat"
+    return goal
+
+
+def test_retreat_goal_kind_is_forwarded_in_retreat_and_normal_and_held_in_stop():
+    rig = Rig()
+    goal = to_retreat(rig)
+    retreat = ArmGoal("r1", "retreat", max_speed=0.15)
+    rig.tick((Topic.ARM_GOAL, retreat))
+    assert rig.sent(Topic.ARM_COMMAND) == [retreat]
+    rig.tick((Topic.HANDOVER_GOAL, HandoverGoal("h9", goal.target, active=False)))
+    assert rig.safety.mode == "normal"
+    again = ArmGoal("r2", "retreat", max_speed=0.15)
+    rig.tick((Topic.ARM_GOAL, again))
+    assert rig.sent(Topic.ARM_COMMAND) == [again]
+
+    rig2 = Rig()
+    target = rig2.tool()
+    rig2.hand = target + np.array([0.6, 0.0, 0.15])
+    rig2.run(0.3)
+    rig2.tick((Topic.HANDOVER_GOAL, HandoverGoal("h8", ToolTarget(target.tolist()))))
+    rig2.run(rig2.node.ssm.standstill_time + 3 * DT)
+    held = ArmGoal("r3", "retreat")
+    rig2.tick((Topic.ARM_GOAL, held))
+    assert rig2.sent(Topic.ARM_COMMAND) == []
+    assert rig2.sent(Topic.ARM_STATUS)[0].reason == "monitored_stop"
+
+
+def test_retreat_holds_next_to_the_hand_and_survives_a_short_dropout():
+    rig = Rig()
+    to_retreat(rig)
+    states = rig.run(1.0)
+    assert all(s.mode == "retreat" and s.stop for s in states)
+    rig.hand_valid, rig.hand_tracked = False, False
+    states = rig.run(0.2)
+    assert all(s.mode == "fallback" and s.stop for s in states)
+    assert rig.node.modes.base.value == "retreat"
+    rig.hand_valid, rig.hand_tracked = True, True
+    rig.hand = rig.tool() + np.array([0.6, 0.0, 0.2])
+    rig.run(rig.node.ssm.fallback_recovery_time + 3 * DT)
+    s = rig.safety
+    assert s.mode == "retreat" and not s.stop

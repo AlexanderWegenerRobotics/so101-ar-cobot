@@ -110,10 +110,10 @@ robot holds a cube.
 | `idle` | nothing requested | a request comes in |
 | `select` | request queued | the arm is free and the cube lies still |
 | `pick` | the normal pick steps (approach, descend, close, check grasp) | grasp ok (or failure: retry, up to 3) |
-| `approach` | handover point computed **once** and locked, published on `handover/goal` (Quest shows it), `pose` goal after `propose_time` | goal succeeded (arm at standstill there) |
+| `approach` | handover point computed **once** and locked, published on `handover/goal` (Quest shows it), `pose` goal after `propose_time` | goal succeeded **and** supervisor mode `monitored_stop` (it needs `ssm.standstill_time` of measured standstill after the trajectory ends; nothing is sent in that gap) |
 | `monitored_stop` | wait for the supervisor | supervisor mode `release` (hand dwelled at the point) |
-| `release` | open the gripper | gripper open and supervisor in `retreat` |
-| `retreat` | `retreat` goal (up, then home) | done: `handover/goal` with `active: false` |
+| `release` | open the gripper to `handover_gripper_open` (90, above the supervisor's `gripper_open_threshold` 60) | gripper open and supervisor in `retreat` |
+| `retreat` | `retreat` goal (up, then home); SSM may hold it while the hand is still at the arm, no timeout | done: `handover/goal` with `active: false` |
 
 Handover point: palm from `hand/state` (Kalman, if valid and fresh) or the raw `hand` sample, predicted forward by
 its age plus `predict_horizon` at constant velocity, moved `standoff` toward the robot, clamped into
@@ -125,6 +125,11 @@ Cancel: no reachable point, approach rejected, or nobody reaches in within `rele
 is cleared and the robot puts the cube into its bin like in sorting. Losing the cube on the way counts as a failed
 attempt. Pause stops the arm and resumes the same phase toward the same locked point. A handed over cube is `done`
 and no longer tracked.
+
+Goals held by the supervisor: in `monitored_stop` / `release` only `stop` and opening the gripper pass, every other
+arm goal comes back `rejected` with reason `monitored_stop` / `release`. The task treats that as a hold, not a
+failure: the approach goal counts as arrived, any other goal (home on reset, carry after a cancel, retreat sent a
+tick early) is sent again with the same id once the supervisor has left those modes. A `stop` drops held goals.
 
 ## Metrics
 
@@ -177,6 +182,7 @@ robot time model scales with it), `approach` 0.06,
 `moved_threshold` 0.02, `human_rest` [0.55, 0, 0.12] (where the human is assumed when no hand is tracked).
 Handover: `scenario` (sorting), `handover` (overrides for `config/handover.yaml`), `handover_speed` 0.15,
 `propose_time` 0.5 (marker shown before the arm moves), `hand_wait` 3.0, `hand_max_age` 0.5, `release_timeout` 20,
+`handover_gripper_open` 90,
 `metrics_dir` (default `logs/runs/<start time>`).
 
 ## Log
