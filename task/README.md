@@ -111,15 +111,16 @@ robot holds a cube.
 | `select` | request queued | the arm is free and the cube lies still |
 | `pick` | the normal pick steps (approach, descend, close, check grasp) | grasp ok (or failure: retry, up to 3) |
 | `approach` | handover point computed **once** and locked, published on `handover/goal` (Quest shows it), `pose` goal after `propose_time` | goal succeeded **and** supervisor mode `monitored_stop` (it needs `ssm.standstill_time` of measured standstill after the trajectory ends; nothing is sent in that gap) |
-| `monitored_stop` | wait for the supervisor | supervisor mode `release` (hand dwelled at the point) |
+| `monitored_stop` | wait for the supervisor | supervisor mode `release` (fingertips dwelled at the point, or a tug). If the gripper closes without the cube while a hand is at the cube (palm within `near_radius` or fingertips within `handover_radius`, seen within `taken_memory`), the cube was taken: open the gripper and continue as after a release. Without a hand near it is lost |
 | `release` | open the gripper to `handover_gripper_open` (90, above the supervisor's `gripper_open_threshold` 60) | gripper open and supervisor in `retreat` |
 | `retreat` | `retreat` goal (up, then home); SSM may hold it while the hand is still at the arm, no timeout | done: `handover/goal` with `active: false` |
 
 Handover point: palm from `hand/state` (Kalman, if valid and fresh) or the raw `hand` sample, predicted forward by
 its age plus `predict_horizon` at constant velocity, moved `standoff` toward the robot, clamped into
 `reachable_region` and IK checked (see controls/README). No hand within `hand_wait` (3 s): the default spot from
-`human_rest`. The task only follows the supervisor's mode; the release decision (hand within `handover_radius` for
-`release_dwell`) is the supervisor's.
+`human_rest`. The task only follows the supervisor's mode; the release decision (fingertips within `handover_radius`
+for `release_dwell`, or a tug) is the supervisor's. A cube pulled out of the closed gripper at the point (also during
+the approach, once the supervisor stopped the arm there) counts as taken, never as lost.
 
 Cancel: no reachable point, approach rejected, or nobody reaches in within `release_timeout` (20 s): the marker
 is cleared and the robot puts the cube into its bin like in sorting. Losing the cube on the way counts as a failed

@@ -10,6 +10,10 @@ publishes the goal with `active: false`, which ends the handover in the supervis
 Phases: idle, select (a request is queued, the arm is free to pick it), pick, approach, monitored_stop, release,
 retreat. The machine never moves the handover point once it is locked.
 
+If the human pulls the cube out of the still closed gripper at the point (the task sees the gripper closed without
+the cube while the hand is at the cube), `taken` skips to the release: the gripper opens, the supervisor goes on to
+`RETREAT` and the handover counts as done, never as a lost cube.
+
 The phase after the approach is keyed on the supervisor's mode, not on the goal status: the approach goal succeeds
 as soon as the trajectory ends, while the supervisor still needs `ssm.standstill_time` of measured standstill at the
 point before it reports `monitored_stop`. In that gap the machine stays in `approach` and sends nothing. An arm goal
@@ -231,6 +235,17 @@ class HandoverMachine:
                 self._reset()
                 return "done"
         return None
+
+    def taken(self, t):
+        """The human took the cube out of the closed gripper at the handover point (arm standing there, hand at the
+        cube): open the gripper and go on like after a release. Only from MONITORED_STOP, or APPROACH once the
+        supervisor already stopped the arm at the point. Returns True if it switched."""
+        if self.phase not in (Phase.APPROACH, Phase.MONITORED_STOP) or self.goal is None:
+            return False
+        self.phase, self.since = Phase.RELEASE, t
+        self.say(f"handover: tag {self.tag} taken from the closed gripper, opening it")
+        self._send_phase_goal()
+        return True
 
     def _deactivate(self):
         if self.goal is not None and self.goal.active:

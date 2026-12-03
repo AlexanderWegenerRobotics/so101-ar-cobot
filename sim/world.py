@@ -179,6 +179,22 @@ class SimWorld:
                 self.data.qvel[g["dof"]:g["dof"] + 3] = R @ np.asarray(velocity_base, float)
             return g["body"]
 
+    def gripper_holds(self, body_name):
+        """True while the robot's jaws pinch the body: it touches both the fixed jaw (gripper) and the moving jaw."""
+        m, d = self.model, self.data
+        bid = m.body(body_name).id
+        jaws = {m.body("gripper").id, m.body("moving_jaw_so101_v1").id}
+        touched = set()
+        with self.lock:
+            for i in range(d.ncon):
+                c = d.contact[i]
+                b1, b2 = int(m.geom_bodyid[c.geom1]), int(m.geom_bodyid[c.geom2])
+                if bid == b1:
+                    touched.add(b2)
+                elif bid == b2:
+                    touched.add(b1)
+        return jaws <= touched
+
     def held(self, side):
         g = self._grasps.get(side)
         return g["body"] if g else None

@@ -306,3 +306,30 @@ def test_handover_with_all_real_nodes_goes_through_every_mode(name):
                             if approach[i] == "fallback" and approach[i - 1] == "handover_approach"]
         assert lost_in_approach, "no fallback during the approach"
         assert sc.supervisor.modes.base.value == "normal"
+
+
+def run_counting_left_losses(name, overrides=None):
+    sc = Scenario(scenario_config(name, overrides or {}))
+    lost = [0]
+    sc.h.bus.tap(lambda topic, msg: lost.__setitem__(0, lost[0] + int(
+        topic == Topic.HAND and msg.side == "left" and not msg.tracked)))
+    return sc.run(), lost[0]
+
+
+def test_unused_hand_dropping_out_far_from_the_arm_never_falls_back():
+    row, lost = run_counting_left_losses("unused_hand_dropout")
+    assert lost > 10
+    assert row["completed"] == 1
+    assert row["fallbacks"] == 1 and row["fallback_s"] < 1.0
+    old, _ = run_counting_left_losses("unused_hand_dropout", {"supervisor": {
+        "node": "supervisor.node:SafetySupervisor", "params": {"ssm": {"lost_hand_model": "fallback"}}}})
+    assert old["fallbacks"] > 3
+
+
+def test_unused_hand_next_to_the_table_needs_the_active_hand_assumption():
+    row, lost = run_counting_left_losses("unused_hand_active_right")
+    assert lost > 50
+    assert row["completed"] == 1 and row["fallbacks"] == 1
+    plain, _ = run_counting_left_losses("unused_hand_active_right", {"supervisor": {
+        "node": "supervisor.node:SafetySupervisor", "params": {}}})
+    assert plain["fallbacks"] > 2

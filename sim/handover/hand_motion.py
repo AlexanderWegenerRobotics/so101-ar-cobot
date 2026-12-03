@@ -12,9 +12,9 @@ from pathlib import Path
 
 import numpy as np
 
-from interfaces.config import load_ssm_config
-from interfaces.messages import (ArmGoal, ArmState, HandoverGoal, OperatorCommand, SafetyState, TaskState, Topic,
-                                 decode)
+from interfaces.config import load_handover_config, load_ssm_config
+from interfaces.messages import (HAND_JOINTS, ArmGoal, ArmState, HandoverGoal, OperatorCommand, SafetyState, TaskState,
+                                 Topic, decode)
 from interfaces.transforms import Pose
 from sim.hand import Grasper, HumanAgent, flat_hand, hand_state, min_jerk
 
@@ -71,11 +71,13 @@ class HandoverReach(HandMotion):
     trigger: `monitored_stop` (the Quest shows "safe to reach in"), `arm_at_goal` (the arm stands at the marker,
     for supervisors without handover modes) or `proposed` (reach as soon as the marker appears, i.e. the person
     does not wait for the arm). The reach starts `reaction_time` after the trigger and ends `reach_offset` from
-    the marker (palm inside handover_radius for the default)."""
+    the marker. reach_with `fingers` (default) puts the pinch point (between thumb and index tip) there, like a
+    person grabbing the cube, so the fingertips are inside handover_radius and the palm stays back; `palm` puts the
+    palm there (the hand passes through the cube, only for old comparisons)."""
 
     def __init__(self, rest, reaction_time=0.3, peak_speed=0.8, reach_offset=(0.02, 0.0, -0.01),
                  trigger="monitored_stop", hold_after_release=0.4, withdraw_speed=0.6, take_cube=True,
-                 at_goal_tolerance=0.02):
+                 at_goal_tolerance=0.02, reach_with="fingers"):
         self.rest = np.asarray(rest, float)
         self.reaction_time = reaction_time
         self.peak_speed = peak_speed
@@ -85,7 +87,11 @@ class HandoverReach(HandMotion):
         self.withdraw_speed = withdraw_speed
         self.take_cube = take_cube
         self.at_goal_tolerance = at_goal_tolerance
+        if reach_with not in ("fingers", "palm"):
+            raise ValueError(f"reach_with must be fingers or palm, not {reach_with!r}")
+        self.reach_with = reach_with
         self.ssm = load_ssm_config()
+        self.radius = load_handover_config().handover_radius
         self.state = "rest"
         self.pos = self.rest.copy()
         self.move = None
@@ -120,10 +126,15 @@ class HandoverReach(HandMotion):
                 self.state, self.go_at = "react", t + self.reaction_time
         elif self.state == "react" and t >= self.go_at:
             target = np.asarray(goal.target.pos, float) + self.reach_offset if goal is not None else self.rest
+            if goal is not None and self.reach_with == "fingers":
+                target = target - ctx.pinch_offset()
             self.move = MinJerkMove(t, self.pos, target, self.peak_speed)
             self.state = "reach"
             ctx.mark("reach_start")
         if self.state in ("reach", "hold"):
+            if goal is not None and "fingers_in" not in ctx.events and np.linalg.norm(
+                    self.pos + ctx.pinch_offset() - np.asarray(goal.target.pos, float)) <= self.radius:
+                ctx.mark("fingers_in")
             if self.state == "reach" and self.move.done(t):
                 self.state = "hold"
                 ctx.mark("reach_end")
@@ -465,18 +476,26 @@ class SimHandDriver:
                     self.mark("request")
 
     def take_cube(self, palm):
-        """The person takes the cube out of the opened gripper (sim weld to the hand)."""
+        """The person takes the cube out of the opened gripper (sim weld to the hand). Not while the jaws still pinch
+        it; the motion retries every tick."""
         best, best_d = None, 0.08
         for c in self.world.manifest["cubes"]:
             d = float(np.linalg.norm(self.world.body_pose_base(c["name"]).pos - self.tool_pos()))
             if d < best_d:
                 best, best_d = c["name"], d
-        if best is None:
+        if best is None or self.world.gripper_holds(best):
             return None
         pose = self.world.body_pose_base(best)
         self.held = (best, pose.pos - np.asarray(palm, float), pose.quat)
         self.world.grasp(self.side, best, pose)
         return best
+
+    def pinch_offset(self, quat=None):
+        """Pinch point (middle of thumb and index tip) minus palm, in base, for the hand's orientation."""
+        q = quat if quat is not None else (self.motion.quat if self.motion.quat is not None else self.quat)
+        local = (self.offset[HAND_JOINTS.index("thumb_tip")] + self.offset[HAND_JOINTS.index("index_tip")]) / 2 \
+            - self.offset[HAND_JOINTS.index("palm")]
+        return Pose([0, 0, 0], q).rotation @ local
 
     def joints_for(self, palm, quat=None):
         q = quat if quat is not None else (self.motion.quat if self.motion.quat is not None else self.quat)

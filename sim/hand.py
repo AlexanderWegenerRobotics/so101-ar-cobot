@@ -78,6 +78,9 @@ def pinch_frame(joints):
 
 
 class Grasper:
+    """Pinch grasp for a Quest or agent hand: pinch above grab_pinch near a cube welds it to the pinch point, below
+    release_pinch lets go (with the hand's velocity)."""
+
     def __init__(self, world, side, grab_pinch=0.8, release_pinch=0.5, radius=0.05, max_speed=2.0):
         self.world = world
         self.side = side
@@ -109,9 +112,15 @@ class Grasper:
             self.world.move_grasp(self.side, frame * self.offset)
 
     def try_grab(self, frame):
+        """Grab the nearest free cube within `radius` of the pinch point. A cube the robot's closed jaws still pinch
+        is not grabbed (the pinch would drag the arm); the pinch keeps trying every frame, so the hand takes it
+        cleanly once the gripper opens."""
         best, best_d = None, self.radius
+        holds = getattr(self.world, "gripper_holds", None)
         for name in self.cubes:
             if any(self.world.held(s) == name for s in ("left", "right")):
+                continue
+            if holds is not None and holds(name):
                 continue
             d = np.linalg.norm(self.world.body_pose_base(name).pos - frame.pos)
             if d < best_d:

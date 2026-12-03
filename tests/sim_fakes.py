@@ -1,7 +1,8 @@
 """Test doubles for the sim tests, standing in for nodes other tasks own.
 
 `ModeSupervisor` is NOT the Task 3 supervisor: the fixed S zones of supervisor/node.py measured from the palm sphere
-(ssm.hand_radius) instead of the finger joints, plus the bare handover mode table from docs/interfaces.md, just
+(ssm.hand_radius) instead of the finger joints, plus the bare handover mode table from docs/interfaces.md (release on
+a thumb or index tip within handover_radius for release_dwell, no tug), just
 enough to drive the static handover end to end in sim until the real one is merged. `ScriptedSafety` publishes a fixed safety decision (full speed, then a stop at `stop_at`).
 """
 import time
@@ -9,11 +10,13 @@ import time
 import numpy as np
 
 from interfaces.config import load_handover_config, load_ssm_config
-from interfaces.messages import (ArmGoal, ArmState, HandoverGoal, HandSample, SafetyState, SupervisorMode, Topic)
+from interfaces.messages import (HAND_JOINTS, ArmGoal, ArmState, HandoverGoal, HandSample, SafetyState,
+                                 SupervisorMode, Topic)
 from interfaces.node import Node
 from supervisor.node import SafetySupervisor
 
 M = SupervisorMode
+TIPS = [HAND_JOINTS.index("thumb_tip"), HAND_JOINTS.index("index_tip")]
 
 
 class ModeSupervisor(SafetySupervisor):
@@ -56,6 +59,7 @@ class ModeSupervisor(SafetySupervisor):
                 if msg.tracked and msg.joints:
                     self.hands[msg.side] = (np.asarray(msg.joints, float), now)
                     self.palm = np.asarray(msg.position if msg.position is not None else msg.joints[0], float)
+                    self.tips = np.asarray(msg.joints, float)[TIPS]
                     self.palm_seen = (self.palm, now)
                 else:
                     self.palm = None
@@ -81,7 +85,8 @@ class ModeSupervisor(SafetySupervisor):
             if self.still_since is not None and now - self.still_since >= self.ssm.standstill_time:
                 self._set(M.MONITORED_STOP)
         elif self.mode == M.MONITORED_STOP:
-            near = self.palm is not None and np.linalg.norm(self.palm - np.asarray(g.target.pos)) < self.ho.handover_radius
+            near = self.palm is not None and float(np.linalg.norm(
+                self.tips - np.asarray(g.target.pos), axis=1).min()) < self.ho.handover_radius
             self.near_since = (self.near_since or now) if near else None
             if self.near_since is not None and now - self.near_since >= self.ho.release_dwell:
                 self._set(M.RELEASE)

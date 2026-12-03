@@ -266,3 +266,65 @@ def test_retreat_held_in_release_is_resent_and_handover_completes(node):
     assert n.job is not None and n.handover.phase.value == "retreat"
     reply(n)
     assert n.job is None and not n.pub.of(Topic.HANDOVER_GOAL)[-1].active
+
+
+def to_point(n):
+    pump(n, (Topic.OBJECTS, objects()))
+    pump(n, (Topic.OPERATOR_COMMAND, OperatorCommand(kind="select_object", tag_id=11)))
+    pump(n)
+    for _ in ("approach", "descend", "close"):
+        reply(n)
+    pump(n, arm_state(n, 20.0), (Topic.HAND_STATE, HandState("right", True, position=[0.50, 0.0, 0.12],
+                                                              velocity=[0.0, 0.0, 0.0])))
+    time.sleep(0.2)
+    pump(n)
+    pump(n)
+    goal = n.pub.of(Topic.HANDOVER_GOAL)[-1]
+    pump(n, safety("handover_approach"))
+    return goal
+
+
+def hand_at(goal, dx):
+    p = (np.asarray(goal.target.pos) + [dx, 0.0, 0.0]).tolist()
+    return Topic.HAND_STATE, HandState("right", True, position=p, velocity=[0.0, 0.0, 0.0])
+
+
+def test_cube_pulled_out_of_the_closed_gripper_at_the_point_counts_as_taken(node):
+    n = node
+    goal = to_point(n)
+    reply(n)
+    pump(n, safety("monitored_stop"))
+    assert n.handover.phase.value == "monitored_stop"
+    pump(n, hand_at(goal, 0.10), arm_state(n, 20.0))
+    pump(n, hand_at(goal, 0.10), arm_state(n, 2.0))
+    assert n.job is not None and n.job.step == "handover"
+    g = last_goal(n)
+    assert g.kind == "gripper" and g.gripper == n.handover.gripper_open
+    assert n.handover.phase.value == "release"
+    reply(n)
+    pump(n, safety("retreat"))
+    assert n.tracks[11].handed and n.tracks[11].status == "done"
+    assert n.tracks[11].failures == 0
+    assert last_goal(n).kind == "retreat"
+
+
+def test_vr_case_hand_drags_the_arm_before_the_approach_goal_ends(node):
+    n = node
+    goal = to_point(n)
+    g = last_goal(n)
+    pump(n, (Topic.ARM_STATUS, GoalStatus(g.goal_id, "running")))
+    pump(n, safety("monitored_stop"), hand_at(goal, 0.05), arm_state(n, 20.0))
+    pump(n, hand_at(goal, 0.05), arm_state(n, 5.0))
+    assert n.job is not None and n.handover.phase.value == "release"
+    assert last_goal(n).kind == "gripper"
+
+
+def test_cube_gone_without_a_hand_near_is_still_lost(node):
+    n = node
+    goal = to_point(n)
+    reply(n)
+    pump(n, safety("monitored_stop"))
+    pump(n, hand_at(goal, 0.40), arm_state(n, 2.0))
+    assert n.job is None
+    assert n.tracks[11].failures == 1 and not n.tracks[11].handed
+    assert "lost the cube at the handover point" in n.message

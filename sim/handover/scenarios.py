@@ -19,7 +19,7 @@ from sim.handover.quest_stream import QuestStreamConfig, SimQuestStream
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "config" / "sim_handover.yaml"
 SUPERVISOR_CONFIG = ROOT / "config" / "supervisor.yaml"
-REPLACE = {"motion", "tracking", "estimator", "supervisor", "task", "commands"}
+REPLACE = {"motion", "tracking", "estimator", "supervisor", "task", "commands", "other_hand"}
 
 
 def merge(base, over):
@@ -108,6 +108,16 @@ class Scenario:
         quest = dict(cfg["quest"])
         quest.setdefault("seed", seed)
         self.stream = SimQuestStream(h, self.driver, QuestStreamConfig.from_dict(quest), side=hand["side"])
+        self.other_driver = self.other_stream = None
+        other = cfg.get("other_hand")
+        if other:
+            if other["side"] == hand["side"]:
+                raise ValueError("other_hand needs the other side")
+            self.other_driver = SimHandDriver(h, make_motion(dict(other["motion"])), side=other["side"],
+                                              yaw_deg=other.get("yaw_deg", hand["yaw_deg"]),
+                                              tracking=other.get("tracking"), rate_hz=hand["rate_hz"], seed=seed + 7)
+            self.other_stream = SimQuestStream(h, self.other_driver, QuestStreamConfig.from_dict(
+                {**quest, "seed": quest["seed"] + 100}), side=other["side"], answer_clock=False)
         if cfg.get("perception", True):
             h.make_node("perception.node:ObjectPublisher", {"source": "ground_truth"})
         for spec in cfg.get("estimator") or []:
@@ -119,6 +129,8 @@ class Scenario:
         task = cfg.get("task")
         self.task = h.make_node(task["node"], task.get("params"), task.get("rate_hz")) if task else None
         self.stream.start()
+        if self.other_stream is not None:
+            self.other_stream.start()
         sup_yaml = yaml.safe_load(SUPERVISOR_CONFIG.read_text())
         self.metrics = MetricsCollector(h, self.driver, self.stream, load_ssm_config(), sup_yaml["link_radius"])
         self.task_state = h.subscriber([Topic.TASK_STATE, Topic.HANDOVER_GOAL])

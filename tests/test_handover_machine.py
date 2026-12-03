@@ -230,3 +230,36 @@ def test_no_monitored_stop_after_arrival_cancels_after_timeout(m):
     assert m.step(12, AP) is None
     ev = m.step(13.5, AP)
     assert ev[0] == "cancel" and "monitored stop" in ev[1]
+
+
+def test_taken_from_the_closed_gripper_opens_it_and_finishes_like_a_release(m):
+    to_stopped(m)
+    assert m.taken(5.0)
+    gid, kind, _, gripper, _ = m.fake.goals[-1]
+    assert kind == "gripper" and gripper == m.gripper_open and m.phase == Phase.RELEASE
+    assert any("taken" in s for s in m.fake.said)
+    m.on_status(gid, "succeeded")
+    assert m.step(5.5, RT) == "released"
+    rid = m.fake.goals[-1][0]
+    assert m.fake.goals[-1][1] == "retreat"
+    m.on_status(rid, "succeeded")
+    assert m.step(7.0, N) == "done"
+
+
+def test_taken_during_the_approach_goal_preempts_it(m):
+    m.request(7)
+    m.begin_pick(0.0)
+    m.grasped(1.0)
+    m.locate(TARGET, 1.0, side="right")
+    m.step(1.6, N)
+    m.on_status(m.fake.goals[-1][0], "running")
+    assert m.taken(2.0)
+    assert m.fake.goals[-1][1] == "gripper" and m.phase == Phase.RELEASE
+
+
+def test_taken_is_refused_outside_the_handover_point_phases(m):
+    assert not m.taken(0.0)
+    m.request(7)
+    m.begin_pick(0.0)
+    assert not m.taken(0.5)
+    assert m.phase == Phase.PICK

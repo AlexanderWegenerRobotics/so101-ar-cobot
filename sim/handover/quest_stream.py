@@ -15,7 +15,7 @@ Per hand frame (capture at `rate_hz`, interval jitter `rate_jitter`):
   are sent with `tracked: false` and no position, like the Quest does
 
 There is no bridge in sim, so `recv_stamp` is stamped here when the frame "arrives". Clock sync: every
-`clock/request` is answered NTP style over the same network model (`uplink_share` of the delay on the way out),
+`clock/request` is answered NTP style (by one stream only when a scenario streams both hands, `answer_clock`) over the same network model (`uplink_share` of the delay on the way out),
 with `pc_recv` stamped at arrival.
 """
 from dataclasses import dataclass, fields
@@ -65,7 +65,7 @@ class SimQuestStream:
     """`hand` (HandSample) and `clock/reply` from a simulated Quest. `hand` is the SimHandDriver that knows the true
     pose (`palm_at(t)`, `joints_at(t)`, `tracked(t)`, `confidence(t)`, `pinch`)."""
 
-    def __init__(self, harness, hand, cfg, side="right"):
+    def __init__(self, harness, hand, cfg, side="right", answer_clock=True):
         self.h = harness
         self.hand = hand
         self.cfg = cfg
@@ -80,7 +80,8 @@ class SimQuestStream:
         self.burst = False
         self.spike_until = -np.inf
         self.stats = {"frames": 0, "sent": 0, "lost": 0, "tracked": 0, "comm": [], "clock_replies": 0}
-        harness.bus.listen(Topic.CLOCK_REQUEST, self._clock_request)
+        if answer_clock:
+            harness.bus.listen(Topic.CLOCK_REQUEST, self._clock_request)
 
     def start(self, t=None):
         self.h.at(self.h.now if t is None else t, self._capture)

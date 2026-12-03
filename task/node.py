@@ -159,6 +159,7 @@ class TaskManager(Node):
         self.hand_wait = p.get("hand_wait", 3.0)
         self.hand_max_age = p.get("hand_max_age", 0.5)
         self.hand_state = {}
+        self.hand_near_at = None
         self.safety_mode = "normal"
         self.sent = {}
         self.held = {}
@@ -633,6 +634,7 @@ class TaskManager(Node):
             self._handover_cancelled(h.cancel(f"no reachable handover point ({e})")[1])
             return False
         goal = h.locate(tool_target(p, pitch, 0.0), now, side)
+        self.hand_near_at = None
         self.log.info(f"handover point for tag {j.tag}: palm {np.round(pos, 3).tolist()} predicted "
                       f"{np.round(predicted, 3).tolist()} -> {goal.target.pos} pitch {math.degrees(pitch):.0f} deg"
                       + ("" if side else " (default spot)"))
@@ -645,12 +647,22 @@ class TaskManager(Node):
         now = time.time()
         if h.needs_point and not self._place_handover(now):
             return
-        if h.phase == Phase.APPROACH and h.goal_id is not None and h.goal_status in (None, "accepted", "running"):
+        near = self._hand_near_target(now)
+        approaching = h.phase == Phase.APPROACH and h.goal_id is not None and h.goal_status in (None, "accepted",
+                                                                                              "running")
+        if approaching or h.phase == Phase.MONITORED_STOP:
             reason = self._holding_problem(tr)
             if reason:
+                at_point = h.phase == Phase.MONITORED_STOP or self.safety_mode in HOLD_REASONS
+                if at_point and near:
+                    self.log.info(f"handover: tag {j.tag} taken out of the closed gripper ({reason}, hand at the cube)")
+                    h.taken(now)
+                    self.changed = True
+                    return
                 self._goal("stop")
                 h.abort(drop=False)
-                self._fail_job(f"lost the cube on the way to the handover: {reason}")
+                where = "at the handover point" if at_point else "on the way to the handover"
+                self._fail_job(f"lost the cube {where}: {reason}")
                 return
         ev = h.step(now, self.safety_mode)
         if ev == "stopped":
@@ -672,6 +684,27 @@ class TaskManager(Node):
             self.changed = True
         elif isinstance(ev, tuple):
             self._handover_cancelled(ev[1])
+
+    def _hand_near_target(self, now):
+        """True if a hand is at the cube now or was within handover.taken_memory: a filtered or raw palm within
+        near_radius of the handover target, or a raw thumb / index tip within handover_radius."""
+        h, cfg = self.handover, self.handover_cfg
+        if h.target is None:
+            return False
+        target = np.asarray(h.target.pos, float)
+        for side, (msg, t) in self.hand_state.items():
+            if now - t <= self.hand_max_age and msg.valid and msg.position is not None \
+                    and np.linalg.norm(np.asarray(msg.position, float) - target) <= cfg.near_radius:
+                self.hand_near_at = now
+        for side, (msg, t) in self.hand.items():
+            if now - t > self.hand_max_age or not getattr(msg, "tracked", False):
+                continue
+            palm = msg.position if msg.position is not None else (msg.joints[0] if msg.joints else None)
+            tips = [p for p in (msg.joint("thumb_tip"), msg.joint("index_tip")) if p is not None]
+            if (palm is not None and np.linalg.norm(np.asarray(palm, float) - target) <= cfg.near_radius) or \
+                    any(np.linalg.norm(p - target) <= cfg.handover_radius for p in tips):
+                self.hand_near_at = now
+        return self.hand_near_at is not None and now - self.hand_near_at <= cfg.taken_memory
 
     def _handover_cancelled(self, reason):
         """The cube is still in the gripper: put it into its bin like in sorting instead."""

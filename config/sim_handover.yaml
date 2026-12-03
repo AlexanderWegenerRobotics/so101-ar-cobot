@@ -44,6 +44,8 @@ defaults:
     lost: {}
     low_confidence: {}
 
+  other_hand: null        # second hand, streamed like the first: {side, yaw_deg, motion, tracking} (same keys as above)
+
   arm:                    # sim.handover.arm:SimArmController params (controls.node.ArmController + stopping model)
     command_latency: null # s, null: ssm.command_latency (placeholder until measured)
     stopping_time: null   # s, null: ssm.stopping_time
@@ -100,8 +102,45 @@ scenarios:
         events:
           - {after: proposed, delay: 1.0, duration: 0.5}       # lost while the arm approaches: fallback, recovery
           - {after: reach_start, delay: 0.15, duration: 0.4}   # hand lost while reaching in
-          - {after: reach_end, delay: 0.25, duration: 0.3}     # lost during the release dwell: dwell restarts
+          - {after: fingers_in, delay: 0.15, duration: 0.3}    # lost during the release dwell: dwell restarts
           - {after: released, delay: 0.2, duration: 0.3}       # lost next to the arm at the start of the retreat
+    task: {node: task.node:TaskManager, params: {scenario: handover, autostart: true}}
+    commands:
+      - {t: 1.0, kind: select_object, tag_id: auto}
+
+  # Dec 3 VR test: the unused left hand drops out of tracking (hanging at the side, out of view) and sent the
+  # supervisor to fallback every time. Here it rests far from the arm (palm ~1.1 m from the handover point) and drops
+  # out for short spells; with the reachable set (ssm.lost_hand_model) the arm never falls back. The grace is only
+  # (surface distance - S_p at 2.0 m/s) / 2.0 m/s, ~0.1 s here, so a longer loss still falls back (see the tests).
+  unused_hand_dropout:
+    duration: 45.0
+    end: handover_done
+    hand: {motion: {kind: handover_reach, rest: [0.72, 0.10, 0.15], trigger: monitored_stop, reaction_time: 0.3,
+                    peak_speed: 0.8, reach_offset: [0.02, 0.0, -0.01]}}
+    other_hand:
+      side: left
+      motion: {kind: still, pos: [1.25, 0.65, 0.10]}
+      tracking:
+        lost:
+          random: {rate: 0.8, duration: [0.03, 0.07]}
+    task: {node: task.node:TaskManager, params: {scenario: handover, autostart: true}}
+    commands:
+      - {t: 1.0, kind: select_object, tag_id: auto}
+
+  # Same, with the left hand at the operator's side next to the table (palm ~0.5 m from the arm) and long dropouts.
+  # The reachable set can't cover that (fallback), the study assumption ssm.active_hand: right ignores it.
+  unused_hand_active_right:
+    duration: 45.0
+    end: handover_done
+    hand: {motion: {kind: handover_reach, rest: [0.72, 0.10, 0.15], trigger: monitored_stop, reaction_time: 0.3,
+                    peak_speed: 0.8, reach_offset: [0.02, 0.0, -0.01]}}
+    other_hand:
+      side: left
+      motion: {kind: still, pos: [0.70, 0.45, 0.05]}
+      tracking:
+        lost:
+          random: {rate: 0.3, duration: [0.5, 2.0]}
+    supervisor: {node: supervisor.node:SafetySupervisor, params: {ssm: {active_hand: right}}}
     task: {node: task.node:TaskManager, params: {scenario: handover, autostart: true}}
     commands:
       - {t: 1.0, kind: select_object, tag_id: auto}
