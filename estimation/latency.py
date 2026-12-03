@@ -10,6 +10,10 @@ Stages, all on the PC clock:
   new hand_stamp (the first output that accounts for that sample), so repeats while no new sample arrives (tracking
   lost, a 30 Hz Quest against the 30 Hz supervisor) don't add the sample's growing age
 
+A negative comm mean means the Quest stamps are ahead of the PC clock: they are not capture times (for example the
+predicted display time of the pose), so the real latency is underestimated. `NegativeCommWatch` turns that into a
+warning when it lasts.
+
 `total_p95 = tracking_latency + comm_p95 + processing_p95` is checked against the budget. The budget counts as
 exceeded while the clock is not synced or while comm or processing has no samples in the window, so the
 supervisor starts in fallback and only leaves it on measured numbers.
@@ -76,3 +80,26 @@ class LatencyMonitor:
             processing_mean=p_mean, processing_p95=p_p95, processing_max=p_max,
             tracking_latency=lc.tracking_latency, total_p95=total, budget=lc.budget, budget_exceeded=exceeded,
             window=lc.window, samples=c_n, stamp=now)
+
+
+class NegativeCommWatch:
+    """Warns once when the comm mean stays negative for `hold` seconds, and again after it was fine in between."""
+
+    def __init__(self, hold=5.0):
+        self.hold = hold
+        self.since = None
+        self.warned = False
+
+    def update(self, now, comm_mean):
+        """Returns the warning text when it is due, else None."""
+        if comm_mean is None or comm_mean >= 0.0:
+            self.since, self.warned = None, False
+            return None
+        if self.since is None:
+            self.since = now
+        if not self.warned and now - self.since >= self.hold:
+            self.warned = True
+            return (f"comm latency negative for {now - self.since:.0f} s (mean {comm_mean * 1000:.0f} ms): the Quest "
+                    "stamps are ahead of the PC clock, so they are not capture times (predicted display time?) and "
+                    "the latency is underestimated. Check HandStreamer's quest_stamp and the clock sync.")
+        return None

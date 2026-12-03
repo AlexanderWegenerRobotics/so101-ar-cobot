@@ -349,3 +349,17 @@ def test_processing_latency_counted_once_per_hand_stamp():
     n.handle(Topic.SAFETY, SafetyState(1.0, hand_stamp=T0 + 0.1, stamp=T0 + 0.13), T0 + 0.2)
     _, p95, mx, count = n.monitor.processing.stats(T0 + 0.2)
     assert count == 2 and mx == pytest.approx(0.03, abs=1e-5)
+
+
+def test_negative_comm_mean_warns_once_while_it_lasts():
+    from estimation.latency import NegativeCommWatch
+    w = NegativeCommWatch(hold=5.0)
+    assert w.update(0.0, -0.013) is None
+    assert w.update(4.9, -0.013) is None
+    msg = w.update(5.0, -0.013)
+    assert msg and "negative" in msg and "-13 ms" in msg
+    assert w.update(6.0, -0.013) is None
+    assert w.update(7.0, 0.02) is None
+    assert w.update(8.0, None) is None
+    assert w.update(9.0, -0.01) is None
+    assert w.update(14.0, -0.01)

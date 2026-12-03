@@ -68,3 +68,14 @@ def test_clock_reply():
     t1 = 1764715000.1234567
     expected = ((12345.678901 - t1) + (12345.679401 - t4)) / 2
     assert msg.offset() == pytest.approx(expected, abs=1e-6)
+
+
+def test_pose_stamp_and_fingertips_from_the_quest():
+    line = TRACKED_LINE.replace('"quest_stamp":12345.678901', '"quest_stamp":12345.678901,"quest_pose_stamp":12345.702')
+    _, msg = decode_line(line, 1764715000.3)
+    assert msg.quest_stamp == 12345.678901 and msg.quest_pose_stamp == 12345.702
+    assert list(msg.joint("index_tip")) == JOINT and list(msg.joint("thumb_tip")) == JOINT
+    _, old = decode_line(TRACKED_LINE, 1764715000.3)
+    assert old.quest_pose_stamp is None
+    _, lost = decode_line(UNTRACKED_LINE, 1764715000.3)
+    assert lost.joint("index_tip") is None

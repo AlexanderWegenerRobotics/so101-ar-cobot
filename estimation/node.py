@@ -7,7 +7,7 @@ Subscribes `hand`, `clock/reply`, `safety`. Publishes `hand/state` for every han
 import time
 
 from estimation.clock_sync import ClockSync
-from estimation.latency import LatencyMonitor
+from estimation.latency import LatencyMonitor, NegativeCommWatch
 from estimation.log import LatencyLog
 from estimation.tracker import HandTracker
 from interfaces.config import load_hand_tracking_config
@@ -32,6 +32,8 @@ class HandStateEstimator(Node):
         self.next_report = 0.0
         self.exceeded = None
         self.last_hand_stamp = None
+        self.negative_comm = NegativeCommWatch(self.params.get("negative_comm_hold", 5.0))
+        self.validity = {}
         self.logger = LatencyLog(cfg.latency.log_dir) if self.params.get("log", True) else None
         if self.logger:
             self.log.info(f"latency log in {self.logger.dir}")
@@ -50,6 +52,8 @@ class HandStateEstimator(Node):
             if info.age is not None:
                 self.monitor.add_comm(now, info.age)
                 self._event(now, "comm", info.age, msg.side, msg.seq)
+            if msg.quest_pose_stamp is not None and msg.quest_stamp is not None:
+                self._event(now, "pose_lead", msg.quest_pose_stamp - msg.quest_stamp, msg.side, msg.seq)
             if info.lost:
                 self._event(now, "lost", info.lost, msg.side, msg.seq)
             if tracker.resets != resets:
@@ -79,6 +83,10 @@ class HandStateEstimator(Node):
         for side, tracker in self.trackers.items():
             state = tracker.state(now)
             self.publish(Topic.HAND_STATE, state)
+            valid = (state.valid, "" if state.valid else state.reason)
+            if self.validity.get(side) != valid:
+                self.validity[side] = valid
+                self._event(now, "valid", 1.0 if state.valid else 0.0, side, state.seq, valid[1])
             if state.recv_stamp is not None:
                 self.monitor.add_filter(now, now - state.recv_stamp)
                 self._event(now, "filter", now - state.recv_stamp, side, state.seq)
@@ -87,6 +95,9 @@ class HandStateEstimator(Node):
             self.publish(Topic.LATENCY, report)
             if self.logger:
                 self.logger.report(report)
+            warning = self.negative_comm.update(now, report.comm_mean)
+            if warning:
+                self.log.warning(warning)
             if report.budget_exceeded != self.exceeded:
                 self.exceeded = report.budget_exceeded
                 self.log.info(f"latency budget {'exceeded' if self.exceeded else 'ok'}: synced={report.synced} "

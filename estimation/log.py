@@ -4,7 +4,9 @@
 events.csv columns: t (PC time it was measured), kind, side, seq, value (seconds), extra
 kinds: comm (capture to bridge receive), filter (bridge receive to hand/state), processing (bridge receive to
 safety output), clock (offset of one reply, extra = rtt and whether it was used), lost (number of missing samples
-before seq), reset (filter restart)
+before seq), reset (filter restart), valid (HandState validity changed: 1 valid, 0 invalid with the reason in extra,
+for tracking statistics), pose_lead (quest_pose_stamp - quest_stamp: how far the pose the Quest sent is predicted
+ahead of its capture stamp)
 """
 import csv
 import dataclasses

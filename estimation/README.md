@@ -21,7 +21,7 @@ between the Quest bridge and the supervisor. Contracts: [`docs/interfaces.md`](.
 | `kalman.py` | `ConstantVelocityKalman` (state position, velocity; measurement position and Quest velocity, or position only), out-of-order samples refiltered from a short history; `predict_hand_state(state, horizon, accel_std)` for the handover logic |
 | `tracker.py` | `HandTracker`: one hand, capture time on the PC clock, sequence numbers (lost, out of order), validity |
 | `latency.py` | `SlidingWindow`, `LatencyMonitor` building the `LatencyReport` |
-| `log.py` | `LatencyLog`: `logs/latency/<run>/events.csv` (every measurement) and `reports.csv` (every report) |
+| `log.py` | `LatencyLog`: `logs/latency/<run>/events.csv` (every measurement) and `reports.csv` (every report); events include hand validity changes (`valid`) and `pose_lead` for `python -m tools.run_report` |
 | `node.py` | the node |
 
 ## Using it
@@ -57,3 +57,7 @@ Retune the two together (a test checks the order).
 `total_p95 > budget`. The supervisor fills `hand_stamp` in every mode, fallback included, with the receive time of
 the newest hand data it has (raw `hand` samples count, so it is measured while tracking is lost). Each `hand_stamp`
 is counted once, at the first `SafetyState` that carries it.
+
+A comm mean that stays negative for 5 s logs a warning: the Quest stamps are then ahead of the PC clock, i.e. not
+capture times (Dec 3 VR test: the predicted display time, comm median -14 ms). The Quest app now sends the capture
+time in `quest_stamp` and the pose's own stamp in `quest_pose_stamp`.
