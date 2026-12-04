@@ -13,6 +13,9 @@ During the reaction time both keep their velocity, so the gap closes by v_c * T_
 is what lets a hand follow a moving arm). During the stopping time the hand keeps v_h and the arm's own travel is the
 stopping distance S_s (a receding arm is not credited there). Z_d = sigma_factor * hand position std along u.
 
+With ssm.hand_accel_max > 0 (protective_distance_accel) the hand doesn't keep its measured speed: it may speed up
+at hand_accel_max up to hand_speed_max until the arm stands still, and the arm may speed up at arm_accel during T_r.
+
 The fallback is the ISO 13855 worst case with fixed approach speeds and never less than the fixed S the UPPAAL model
 verifies, see fallback_distance.
 """
@@ -63,6 +66,30 @@ def protective_distance(hand_speed, arm_speed, t_react, ssm, z_d):
     v_h = max(hand_speed, ssm.human_speed_min)
     return (v_c * t_react + v_h * ssm.stopping_time + ssm.stopping_distance + ssm.intrusion_distance
             + z_d + ssm.robot_position_uncertainty)
+
+
+def reach(v, t, a_max, v_max):
+    """Farthest a point with speed v (toward the other side) gets in time t with |acceleration| <= a_max and
+    |speed| <= v_max: v * t + a_max * t^2 / 2 until the speed reaches v_max, then v_max. Never below 0."""
+    v = min(v, v_max)
+    t1 = max((v_max - v) / a_max, 0.0)
+    d = v * t + 0.5 * a_max * t * t if t <= t1 else v * t1 + 0.5 * a_max * t1 * t1 + v_max * (t - t1)
+    return max(d, 0.0)
+
+
+def protective_distance_accel(hand_speed, arm_speed, t_react, age, ssm, z_d, arm_speed_max, arm_age=0.0):
+    """S_p with the hand's acceleration bounded instead of its measured speed held (ssm.hand_accel_max > 0).
+
+    tau = age + T_r + T_s is the time from the hand measurement to the arm standing still. The hand's reach over tau
+    is reach(v_h + hand_speed_error, tau, hand_accel_max, hand_speed_max), at most hand_speed_max * tau; the hand
+    position is already extrapolated by v_h * age, so that part is taken off. The arm speed is measured arm_age ago
+    and the arm pose is that state's: its reach over arm_age + T_r at ssm.arm_accel up to arm_speed_max, then S_s."""
+    tau = age + t_react + ssm.stopping_time
+    v_h = hand_speed + ssm.hand_speed_error
+    human = max(reach(v_h, tau, ssm.hand_accel_max, ssm.hand_speed_max) - hand_speed * age, 0.0)
+    robot = reach(arm_speed, arm_age + t_react, ssm.arm_accel, arm_speed_max)
+    return (human + robot + ssm.stopping_distance + ssm.intrusion_distance + z_d
+            + ssm.robot_position_uncertainty)
 
 
 def fallback_distance(fixed_s, arm_speed, ssm, budget, rate_hz):

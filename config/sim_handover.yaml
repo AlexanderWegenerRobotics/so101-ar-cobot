@@ -73,7 +73,7 @@ scenarios:
   static_handover:
     duration: 45.0
     end: handover_done
-    hand: {motion: {kind: handover_reach, rest: [0.72, 0.10, 0.15], trigger: monitored_stop, reaction_time: 0.3,
+    hand: {motion: {kind: handover_reach, rest: [0.82, 0.10, 0.15], trigger: monitored_stop, reaction_time: 0.3,
                     peak_speed: 0.8, reach_offset: [0.02, 0.0, -0.01]}}
     task: {node: task.node:TaskManager, params: {scenario: handover, autostart: true}}
     commands:
@@ -93,7 +93,7 @@ scenarios:
   tracking_loss:
     duration: 45.0
     end: handover_done
-    hand: {motion: {kind: handover_reach, rest: [0.72, 0.10, 0.15], trigger: monitored_stop, reaction_time: 0.3,
+    hand: {motion: {kind: handover_reach, rest: [0.82, 0.10, 0.15], trigger: monitored_stop, reaction_time: 0.3,
                     peak_speed: 0.8, reach_offset: [0.02, 0.0, -0.01]}}
     tracking:
       lost:

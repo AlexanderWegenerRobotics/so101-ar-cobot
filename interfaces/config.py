@@ -74,6 +74,10 @@ class SsmConfig:
     standstill_time: float
     handover_position_tolerance: float
     gripper_open_threshold: float
+    hand_accel_max: float = 0.0
+    hand_speed_max: float = 0.5
+    hand_speed_error: float = 0.0
+    arm_accel: float = 3.0
 
 
 @dataclass(frozen=True)

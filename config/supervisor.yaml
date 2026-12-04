@@ -19,7 +19,8 @@ slow_buffer: 0.15     # m
 # Geometry: distances are between link segments and hand joints, minus these radii.
 link_radius: 0.03     # m
 finger_radius: 0.01   # m
-hysteresis: 0.03      # m, a stop is released only above S + hysteresis
+hysteresis: 0.06      # m, a stop is released only above S + hysteresis; above tracking_error, or one far detection
+                      # (the tracking jitter) releases it
 
 # Velocity based speed and separation monitoring (ISO 10218-2:2025, formerly ISO/TS 15066). Read with
 # interfaces.config.load_ssm_config(). The fixed S above stays the guaranteed fallback (and what UPPAAL checks).
@@ -44,7 +45,7 @@ ssm:
   robot_position_uncertainty: 0.01  # m, Z_r
   hand_radius: 0.10                 # m, palm sphere around HandState.position
   slow_buffer: 0.10                 # m, slow down between S_p and S_p + slow_buffer
-  hysteresis: 0.03                  # m
+  hysteresis: 0.06                  # m, above tracking_error (see hysteresis above)
   fallback_recovery_time: 0.5       # s, conditions must be fine this long before leaving FALLBACK
   standstill_joint_speed: 2.0       # deg/s, every joint below this counts as standstill. TUNE ON THE REAL ARM: one
                                     # STS3215 tick (~0.09 deg) per 30 Hz arm/state is ~2.6 deg/s, so 2.0 can't tell
@@ -52,3 +53,10 @@ ssm:
   standstill_time: 0.2              # s, standstill this long before MONITORED_STOP
   handover_position_tolerance: 0.015 # m, tool within this of the handover target for MONITORED_STOP
   gripper_open_threshold: 60        # 0..100, gripper above this means released (RELEASE -> RETREAT)
+  hand_accel_max: 5.0               # m/s^2, > 0: S_p bounds the hand's acceleration instead of holding its measured
+                                    # speed (ssm.protective_distance_accel). 0: the measured speed is held.
+                                    # An assumption about the operator, not measured
+  hand_speed_max: 0.5               # m/s, the hand never closes faster than this (with hand_accel_max), as hand_speed
+  hand_speed_error: 0.1             # m/s, added to the measured closing speed (Kalman lag and noise)
+  arm_accel: 3.0                    # m/s^2, PLACEHOLDER: max acceleration of any arm point toward a hand (planner
+                                    # limits give about 1.5 m/s^2 at the links). Measure on the real arm

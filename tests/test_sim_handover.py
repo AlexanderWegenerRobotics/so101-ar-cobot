@@ -257,9 +257,9 @@ def test_tracking_loss_restarts_the_release_dwell():
     assert b["reach_to_release_s"] > a["reach_to_release_s"] + 0.2
 
 
-def test_legacy_supervisor_cannot_finish_the_handover():
+def test_legacy_supervisor_cannot_finish_the_handover_with_the_hand_waiting_in_reach():
     row = Scenario(scenario_config("static_handover", {
-        "duration": 25.0, "estimator": [], "task": STANDIN,
+        "duration": 25.0, "estimator": [], "task": STANDIN, "hand.motion.rest": [0.72, 0.10, 0.15],
         "supervisor": {"node": "supervisor.node:SafetySupervisor", "params": {"ssm": {"enabled": False}}}})).run()
     assert row["completed"] == 0 and row["stops"] >= 1
 
