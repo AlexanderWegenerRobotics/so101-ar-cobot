@@ -19,6 +19,11 @@ as soon as the trajectory ends, while the supervisor still needs `ssm.standstill
 point before it reports `monitored_stop`. In that gap the machine stays in `approach` and sends nothing. An arm goal
 the supervisor holds in `monitored_stop` / `release` comes back `rejected` with that mode as the reason; for the
 approach goal that means the arm already stands at the point, so it counts as arrived.
+
+Every phase that waits ends after `release_timeout`: also an approach goal still running (paused by safety stops,
+e.g. a hand inside the supervisor's worst-case distance) and a release whose gripper goal keeps being held because
+the hand is no longer at the point. Both cancel (the cube is still in the gripper). The retreat has no timeout: it
+waits for the hand to move back.
 """
 from enum import Enum
 
@@ -85,6 +90,7 @@ class HandoverMachine:
         self.since = None
         self.located_at = None
         self.arrived_at = None
+        self.running_since = None
 
     @property
     def tag(self):
@@ -160,6 +166,7 @@ class HandoverMachine:
     def _send(self, kind, **kw):
         self.goal_status, self.goal_reason = None, ""
         self.arrived_at = None
+        self.running_since = None
         self.goal_id = self.send_goal(kind, **kw)
 
     def _send_phase_goal(self):
@@ -195,6 +202,10 @@ class HandoverMachine:
                 return None
             if st in ("failed", "rejected"):
                 return self.cancel(f"approach {st}: {self.goal_reason}")
+            if st != "succeeded":
+                self.running_since = t if self.running_since is None else self.running_since
+                if t - self.running_since > self.release_timeout:
+                    return self.cancel(f"approach not finished within {self.release_timeout:.0f} s")
             if st == "succeeded":
                 if mode in (SupervisorMode.MONITORED_STOP, SupervisorMode.RELEASE):
                     self.phase, self.since, self.arrived_at = Phase.MONITORED_STOP, t, None
@@ -214,6 +225,8 @@ class HandoverMachine:
                 return self.cancel(f"nobody took tag {self.tag} within {self.release_timeout:.0f} s")
             return None
         if self.phase == Phase.RELEASE:
+            if st != "succeeded" and t - self.since > self.release_timeout:
+                return self.cancel(f"gripper not opened within {self.release_timeout:.0f} s")
             if st in ("failed", "rejected"):
                 self._send_phase_goal()
                 return None

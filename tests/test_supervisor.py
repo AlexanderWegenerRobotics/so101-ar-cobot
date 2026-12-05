@@ -26,6 +26,9 @@ class FakeSub:
         return msgs
 
 
+HELD = {"hand_accel_max": 0.0}
+
+
 class Rig:
     def __init__(self, **params):
         self.t = 1000.0
@@ -47,13 +50,14 @@ class Rig:
         self.latency_p95 = 0.06
         self.budget_exceeded = False
         self.send_latency = True
+        self.goal_id = None
 
     def clock(self):
         return mock.patch.object(sup.time, "time", lambda: self.t)
 
     def tick(self, *extra):
         self.t += DT
-        q = [(Topic.ARM_STATE, ArmState(joints=dict(self.joints), stamp=self.t))]
+        q = [(Topic.ARM_STATE, ArmState(joints=dict(self.joints), goal_id=self.goal_id, stamp=self.t))]
         if self.hand is not None:
             q += self.hand_messages("right", self.hand, self.hand_vel, self.hand_valid, self.hand_tracked, self.tips)
         if self.left is not None:
@@ -192,8 +196,8 @@ def first_stop(rig, speed, start=0.5):
 
 
 def test_head_on_approach_stops_earlier_when_faster():
-    fast = first_stop(Rig(), 1.0)
-    slow = first_stop(Rig(), 0.1)
+    fast = first_stop(Rig(ssm=HELD), 1.0)
+    slow = first_stop(Rig(ssm=HELD), 0.1)
     assert not fast.fallback and fast.mode == "normal"
     assert fast.closing_speed == pytest.approx(1.0, abs=0.02)
     assert fast.min_distance <= fast.protective_distance
@@ -202,8 +206,8 @@ def test_head_on_approach_stops_earlier_when_faster():
     assert fast.min_distance > slow.min_distance + 0.1
 
 
-def catch_up(legacy, trail=0.38, omega=60.0, seconds=1.6):
-    rig = Rig(ssm={"enabled": not legacy})
+def catch_up(legacy, trail=0.38, omega=60.0, seconds=1.6, accel=False):
+    rig = Rig(ssm={"enabled": not legacy, **({} if accel else HELD)})
     axis = rig.node.kin.pan_axis.copy()
     axis[2] = 0.0
     tip0 = rig.tool()
@@ -238,7 +242,7 @@ def test_catch_up_parallel_motion_does_not_stop_with_ssm():
 
 
 def test_tracking_loss_falls_back_and_recovers():
-    rig = Rig()
+    rig = Rig(ssm=HELD)
     rig.hand = rig.tool() + np.array([0.30, 0.0, 0.10])
     rig.run(0.6)
     assert rig.safety.mode == "normal" and not rig.safety.stop
@@ -368,7 +372,7 @@ def test_invalid_config_values_are_rejected():
 
 
 def test_latency_spike_falls_back_and_recovers():
-    rig = Rig()
+    rig = Rig(ssm=HELD)
     offset = np.array([0.30, 0.0, 0.10])
     rig.hand = rig.tool() + offset
     rig.hand_vel = -0.3 * offset / np.linalg.norm(offset)
@@ -708,3 +712,75 @@ def test_lost_hand_in_monitored_stop_holds_and_does_not_release():
     rig.joints["wrist_flex"] += 0.7
     s = rig.tick()
     assert s.mode == "monitored_stop" and s.stop
+
+
+def test_no_monitored_stop_while_a_goal_runs():
+    rig = Rig()
+    target = rig.tool()
+    rig.hand = target + np.array([0.6, 0.0, 0.15])
+    rig.run(0.6)
+    goal = HandoverGoal("h7", ToolTarget(target.tolist()), side="right")
+    rig.tick((Topic.HANDOVER_GOAL, goal))
+    rig.goal_id = "approach"
+    states = rig.run(rig.node.ssm.standstill_time + 0.5)
+    assert all(s.mode == "handover_approach" for s in states)
+    rig.goal_id = None
+    rig.run(rig.node.ssm.standstill_time + 3 * DT)
+    assert rig.safety.mode == "monitored_stop" and not rig.safety.stop
+
+
+def test_gripper_opens_only_in_release_with_the_hand_still_there():
+    rig = Rig()
+    target = rig.tool()
+    rig.hand = target + np.array([0.6, 0.0, 0.15])
+    rig.run(0.6)
+    rig.tick((Topic.HANDOVER_GOAL, HandoverGoal("h6", ToolTarget(target.tolist()), side="right")))
+    rig.run(rig.node.ssm.standstill_time + 3 * DT)
+    assert rig.safety.mode == "monitored_stop"
+    early = ArmGoal("o1", "gripper", gripper=100.0)
+    rig.tick((Topic.ARM_GOAL, early))
+    assert rig.sent(Topic.ARM_COMMAND) == []
+    assert rig.sent(Topic.ARM_STATUS)[0].reason == "hand not at the handover point"
+    rig.hand = target + np.array([0.02, 0.0, 0.0])
+    rig.run(rig.node.handover.release_dwell + 3 * DT)
+    assert rig.safety.mode == "release"
+    rig.hand = target + np.array([0.3, 0.0, 0.0])
+    late = ArmGoal("o2", "gripper", gripper=100.0)
+    rig.tick((Topic.ARM_GOAL, late))
+    assert rig.sent(Topic.ARM_COMMAND) == []
+    assert rig.safety.mode == "release"
+    rig.hand = target + np.array([0.02, 0.0, 0.0])
+    again = ArmGoal("o3", "gripper", gripper=100.0)
+    rig.tick((Topic.ARM_GOAL, again))
+    assert rig.sent(Topic.ARM_COMMAND) == [again]
+
+
+def test_accel_bound_reach_and_protective_distance():
+    from dataclasses import replace
+    assert ssm_math.reach(0.0, 0.2, 5.0, 0.5) == pytest.approx(0.025 + 0.05)
+    assert ssm_math.reach(0.4, 0.2, 5.0, 0.5) == pytest.approx(0.4 * 0.02 + 0.5 * 0.18 + 0.001, abs=1e-9)
+    assert ssm_math.reach(-0.3, 0.1, 2.0, 0.5) == 0.0
+    cfg = replace(load_ssm_config(), hand_accel_max=5.0, hand_speed_max=0.5, hand_speed_error=0.1, arm_accel=3.0)
+    held = ssm_math.protective_distance(0.0, 0.0, 0.158, cfg, 0.03)
+    bounded = ssm_math.protective_distance_accel(0.0, 0.0, 0.158, 0.0, cfg, 0.03, 0.5, 1 / 30)
+    assert bounded > held
+    away = ssm_math.protective_distance_accel(-0.3, 0.0, 0.158, 0.0, cfg, 0.03, 0.5, 1 / 30)
+    assert away < bounded
+    capped = replace(cfg, hand_accel_max=50.0)
+    assert ssm_math.protective_distance_accel(0.0, 0.0, 0.158, 0.0, capped, 0.03, 0.5, 1 / 30) <= (
+        0.5 * (0.158 + cfg.stopping_time) + ssm_math.reach(0.0, 0.158 + 1 / 30, 3.0, 0.5) + cfg.stopping_distance
+        + cfg.intrusion_distance + 0.03 + cfg.robot_position_uncertainty + 1e-9)
+
+
+def test_head_on_with_bounded_hand_acceleration_stops_at_least_as_early():
+    held = first_stop(Rig(ssm=HELD), 0.3)
+    bounded = first_stop(Rig(), 0.3)
+    assert bounded.protective_distance > held.protective_distance
+    assert bounded.min_distance >= held.min_distance
+
+
+def test_catch_up_with_bounded_hand_acceleration_stops():
+    """The hand trailing the arm at the arm's speed may speed up toward it: with the acceleration bound the arm
+    can't count on the hand keeping its speed, so it stops (the price of the bound)."""
+    states = catch_up(legacy=False, accel=True)
+    assert any(s.stop for s in states)

@@ -287,7 +287,12 @@ class SafetySupervisor(Node):
                 sep = ssm_math.separation(p, v, q, self.point_velocity(q, body), self.ssm_radii)
                 z_d = self.ssm.sigma_factor * (state.position_std(sep.direction) if sep.direction.any()
                                                else state.position_std())
-                s_p = ssm_math.protective_distance(sep.hand_speed, sep.arm_speed, t_r, self.ssm, z_d)
+                if self.ssm.hand_accel_max > 0:
+                    s_p = ssm_math.protective_distance_accel(
+                        sep.hand_speed, sep.arm_speed, t_r, max(now - state.stamp, 0.0), self.ssm, z_d,
+                        self.cfg["arm_speed"], max(now - self.arm_time, 0.0))
+                else:
+                    s_p = ssm_math.protective_distance(sep.hand_speed, sep.arm_speed, t_r, self.ssm, z_d)
                 margin = sep.distance - s_p
                 if best is None or margin < best[0]:
                     best = (margin, sep.distance, s_p, sep.closing_speed, state.recv_stamp, "")
@@ -342,6 +347,16 @@ class SafetySupervisor(Node):
             best = d if best is None else min(best, d)
         return best
 
+    def hand_at_target(self, now):
+        """A valid hand still at the handover point on this tick: a fingertip within handover_radius or the palm
+        within near_radius (a tug)."""
+        if self.modes.goal is None:
+            return False
+        tips = self.fingertip_distance(now)
+        palm = self.palm_distance(now)
+        return ((tips is not None and tips <= self.handover.handover_radius)
+                or (palm is not None and palm <= self.handover.near_radius))
+
     def palm_distance(self, now):
         """Smallest filtered palm distance to the handover target over the handover hands, or None."""
         target = np.asarray(self.modes.goal.target.pos, float) if self.modes.goal is not None else None
@@ -390,7 +405,8 @@ class SafetySupervisor(Node):
         why = self.degraded(now) if self.ssm.enabled else ""
         moving = arm_ok and self.joint_speed is not None and self.joint_speed >= self.ssm.standstill_joint_speed
         still = arm_ok and self.joint_speed is not None and not moving
-        at_target = (arm_ok and self.modes.goal is not None and np.linalg.norm(
+        idle = arm_ok and self.arm_state.goal_id is None
+        at_target = (arm_ok and idle and self.modes.goal is not None and np.linalg.norm(
             self.tool_position(self.arm_state.joints) - np.asarray(self.modes.goal.target.pos, float))
             <= self.ssm.handover_position_tolerance)
         gripper = self.arm_state.joints.get("gripper") if arm_ok else None
@@ -422,9 +438,10 @@ class SafetySupervisor(Node):
             self.mode = mode
 
         for goal in goals:
-            if self.enabled and mode in STOPPED_MODES and not self.passes_stop(goal):
-                self.log.info(f"holding {goal.kind} goal {goal.goal_id} in {mode.value}")
-                self.publish(Topic.ARM_STATUS, GoalStatus(goal.goal_id, "rejected", reason=mode.value))
+            held = self.held_reason(goal, mode, now) if self.enabled and mode in STOPPED_MODES else ""
+            if held:
+                self.log.info(f"holding {goal.kind} goal {goal.goal_id} in {mode.value} ({held})")
+                self.publish(Topic.ARM_STATUS, GoalStatus(goal.goal_id, "rejected", reason=held))
             else:
                 self.publish(Topic.ARM_COMMAND, goal)
 
@@ -504,6 +521,16 @@ class SafetySupervisor(Node):
         if self.raw_recv is not None:
             stamps.append(self.raw_recv)
         return max(stamps) if stamps else None
+
+    def held_reason(self, goal, mode, now):
+        """Why a goal is held in monitored_stop / release, or '' if it goes through. Only stop and opening the gripper
+        pass, and opening the gripper only in release with the hand still at the handover point on this tick (the
+        dwell is not enough: the hand may have left since). The task resends a goal held for the hand."""
+        if not self.passes_stop(goal):
+            return mode.value
+        if goal.kind == "gripper" and (mode != SupervisorMode.RELEASE or not self.hand_at_target(now)):
+            return "hand not at the handover point"
+        return ""
 
     def passes_stop(self, goal):
         if goal.kind == "stop":

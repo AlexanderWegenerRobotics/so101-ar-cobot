@@ -122,13 +122,17 @@ its age plus `predict_horizon` at constant velocity, moved `standoff` toward the
 for `release_dwell`, or a tug) is the supervisor's. A cube pulled out of the closed gripper at the point (also during
 the approach, once the supervisor stopped the arm there) counts as taken, never as lost.
 
-Cancel: no reachable point, approach rejected, or nobody reaches in within `release_timeout` (20 s): the marker
+Cancel: no reachable point, approach rejected, approach goal still running (paused by stops) after
+`release_timeout`, nobody reaches in within `release_timeout` (20 s), or the open-gripper goal still held for the hand
+after `release_timeout`: the marker
 is cleared and the robot puts the cube into its bin like in sorting. Losing the cube on the way counts as a failed
 attempt. Pause stops the arm and resumes the same phase toward the same locked point. A handed over cube is `done`
 and no longer tracked.
 
 Goals held by the supervisor: in `monitored_stop` / `release` only `stop` and opening the gripper pass, every other
-arm goal comes back `rejected` with reason `monitored_stop` / `release`. The task treats that as a hold, not a
+arm goal comes back `rejected` with reason `monitored_stop` / `release`. Opening the gripper passes only in `release`
+with the hand still at the point; otherwise it comes back `rejected` (`hand not at the handover point`) and the
+release phase sends it again. The task treats the mode reasons as a hold, not a
 failure: the approach goal counts as arrived, any other goal (home on reset, carry after a cancel, retreat sent a
 tick early) is sent again with the same id once the supervisor has left those modes. A `stop` drops held goals.
 

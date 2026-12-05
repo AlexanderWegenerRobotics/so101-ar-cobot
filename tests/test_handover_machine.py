@@ -263,3 +263,30 @@ def test_taken_is_refused_outside_the_handover_point_phases(m):
     m.begin_pick(0.0)
     assert not m.taken(0.5)
     assert m.phase == Phase.PICK
+
+
+def test_paused_approach_times_out(m):
+    m.request(4)
+    m.begin_pick(0)
+    m.grasped(1)
+    m.locate(TARGET, 1)
+    m.step(1.6, N)
+    gid = m.fake.goals[-1][0]
+    m.on_status(gid, "accepted")
+    assert m.step(2, AP) is None
+    assert m.step(11, AP) is None
+    ev = m.step(12.5, AP)
+    assert ev[0] == "cancel" and "approach not finished" in ev[1]
+    assert not m.fake.published[-1].active and m.phase == Phase.IDLE
+
+
+def test_release_held_for_the_hand_is_resent_then_times_out(m):
+    to_stopped(m)
+    assert m.step(6, RE) is None
+    gid = m.fake.goals[-1][0]
+    m.on_status(gid, "rejected", "hand not at the handover point")
+    n = len(m.fake.goals)
+    assert m.step(6.1, RE) is None
+    assert len(m.fake.goals) == n + 1 and m.fake.goals[-1][1] == "gripper"
+    ev = m.step(16.5, RE)
+    assert ev[0] == "cancel" and "gripper not opened" in ev[1]

@@ -34,7 +34,7 @@ const int VA  = 1;           // arm step toward the hand at full speed (units/st
 const int C_ERR = 9;         // detection error, units
 const int S   = 42;          // stop distance, units
 const int BUF = 27;          // slow buffer, units
-const int HYST = 5;          // a stop is released only above S + HYST, units
+const int HYST = 10;          // a stop is released only above S + HYST, units
 const int DMAX = S + BUF + 30;   // hand starts well outside the slow zone
 const int AGE_CAP = 20;      // dropout counter cap (steps), only used by the queries
 

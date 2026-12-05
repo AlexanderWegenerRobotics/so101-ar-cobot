@@ -76,6 +76,10 @@ class SsmConfig:
     gripper_open_threshold: float
     lost_hand_model: str
     active_hand: str
+    hand_accel_max: float = 0.0
+    hand_speed_max: float = 0.5
+    hand_speed_error: float = 0.0
+    arm_accel: float = 3.0
 
     def __post_init__(self):
         if self.lost_hand_model not in ("reachable_set", "fallback"):
