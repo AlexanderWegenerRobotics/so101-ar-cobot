@@ -10,7 +10,9 @@ motion is what the controller would send. Commands go out at the controller's 60
 as the motor bus allows in between.
 
 - latency: one joint gets a step command; latency is from just before the command is sent to the first sample that
-  shows the joint moved. That sample is stamped after its read returns, so the number is an upper bound.
+  shows the joint moved. That sample is stamped after its read returns, so the number is an upper bound. The step
+  is LATENCY_STEP_DEG because the servos' low position gain leaves a few degrees unanswered at rest (rest_error_deg:
+  command minus measured before the step).
 - stop: a joint move at the given `max_speed` (speed scale 1) is frozen at its fastest point, the way the controller
   stops (the command holds, the servos catch up). Stopping time is from the freeze to the first sample after which
   no joint leaves STILL_DEG of its final position. Stopping distance is the farthest the gripper and the elbow get
@@ -44,7 +46,7 @@ RETURN_SPEED = 0.05
 SETTLE_TIME = 0.5
 STOP_FRACTION = 0.5
 COLLECT_TIME = 1.0
-LATENCY_STEP_DEG = 3.0
+LATENCY_STEP_DEG = 10.0
 LATENCY_COLLECT_TIME = 0.5
 MOVED_DEG = 0.3
 STILL_DEG = 0.3
@@ -168,12 +170,15 @@ class Rig:
 def measure_latency(rig, joint, step):
     rig.samples = []
     rig.hold(0.1, "before")
-    rig.q_cmd[ARM_JOINTS.index(joint)] += math.radians(step)
+    i = ARM_JOINTS.index(joint)
+    _, _, command, measured = rig.samples[-1]
+    rig.q_cmd[i] += math.radians(step)
     send_time = time.time()
     rig.send()
     rig.hold(LATENCY_COLLECT_TIME, "step")
     times, joints, _, _ = rig.arrays()
-    return {"send_time": f"{send_time:.6f}", **latency_metrics(times, joints[:, ARM_JOINTS.index(joint)], send_time)}
+    return {"send_time": f"{send_time:.6f}", "rest_error_deg": abs(command[i] - measured[i]),
+            **latency_metrics(times, joints[:, i], send_time)}
 
 
 def measure_stop(rig, move, speed):
@@ -246,7 +251,7 @@ def main():
             print(f"\nwrote {out}")
         input("Hold the arm, then press Enter to release it")
         rig.robot.disconnect()
-    report(summary, ["latency_s", "tool_speed_at_stop", "tool_speed_max", "elbow_speed_max", "tool_accel_max",
+    report(summary, ["latency_s", "rest_error_deg", "tool_speed_at_stop", "tool_speed_max", "elbow_speed_max", "tool_accel_max",
                      "stopping_time_s", "tool_stopping_distance_m", "elbow_stopping_distance_m", "sample_period_s"])
 
 
