@@ -6,6 +6,7 @@
     python -m controls.demo --home         # just go home
     python -m controls.demo --pose 0.20 0 0.05   # tool to x y z (m, base frame), pointing straight down
     python -m controls.demo --pose 0.20 0 0.05 --gripper 60   # the same, then set the gripper (0 closed, 100 open)
+    python -m controls.demo --look 30      # wrist camera: look down at the table, pan 30 deg, print the tags it sees
 
 Uses `objects` for poses and task/objects.py for colors and the too-heavy flag. Heavy cubes are skipped, like the
 task node will hand them to the human.
@@ -30,6 +31,8 @@ from interfaces.messages import ArmGoal, Topic, ToolTarget
 from interfaces.transforms import quat_to_matrix
 from task.objects import load_objects, target_bin
 
+LOOK_JOINTS = {"shoulder_lift": -55.0, "elbow_flex": 25.0, "wrist_flex": 90.0, "wrist_roll": -90.0}
+LOOK_TIME = 1.5
 GRIPPER_OPEN = 60.0
 GRIPPER_CLOSED = 0.0
 GRIPPER_EMPTY = 6.0
@@ -83,10 +86,11 @@ class Arm:
     def stop(self):
         self.pub.publish(Topic.ARM_GOAL, ArmGoal(f"demo-{next(_ids)}", "stop", source="task"))
 
-    def run(self, kind, target=None, gripper=None, speed=0.10, label="", monitor=None):
+    def run(self, kind, target=None, gripper=None, speed=0.10, label="", monitor=None, joints=None):
         """Send a goal and wait. monitor() is called every 0.1 s while it runs; if it returns a reason, the arm is
         stopped and Lost(reason) raised. Returns True on success."""
-        goal = ArmGoal(f"demo-{next(_ids)}", kind, target=target, gripper=gripper, max_speed=speed, source="task")
+        goal = ArmGoal(f"demo-{next(_ids)}", kind, target=target, gripper=gripper, joints=joints, max_speed=speed,
+                       source="task")
         self.sub.drain()
         self.pub.publish(Topic.ARM_GOAL, goal)
         deadline = time.time() + self.timeout
@@ -194,6 +198,7 @@ def main():
     ap.add_argument("--home", action="store_true")
     ap.add_argument("--pose", type=float, nargs=3, metavar=("X", "Y", "Z"))
     ap.add_argument("--gripper", type=float, help="with --pose: gripper opening after the move")
+    ap.add_argument("--look", type=float, metavar="PAN_DEG")
     ap.add_argument("--speed", type=float, default=0.12)
     ap.add_argument("--grasp-offset", type=float, default=0.0, help="tool z relative to the cube center")
     ap.add_argument("--approach", type=float, default=0.06)
@@ -207,6 +212,14 @@ def main():
         return
     if a.pose:
         arm.pose(a.pose, gripper=a.gripper, speed=a.speed, label="pose")
+        return
+    if a.look is not None:
+        arm.run("joints", joints={**LOOK_JOINTS, "shoulder_pan": a.look}, speed=a.speed, label="look")
+        start = time.time()
+        time.sleep(LOOK_TIME)
+        for tag, obj in sorted(arm.objects().items()):
+            if obj.stamp >= start:
+                print(f"tag {tag:3d} {obj.name:10s} at x {obj.pose.pos[0]:.3f}  y {obj.pose.pos[1]:.3f}")
         return
     cubes, bins = load_objects()
     tags = a.tag or sorted(cubes)
