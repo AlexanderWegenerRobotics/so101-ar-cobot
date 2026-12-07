@@ -16,6 +16,7 @@ opencv:
   fps: 30
   width: 1920
   height: 1080
-  # ROUGH GUESS (a 70 degree wide lens, no distortion), not a calibration of this camera. Good enough near the table
-  # plane because the base plate QR codes fix the view; calibrate before trusting positions of anything higher.
-  intrinsics: {width: 1920, height: 1080, fx: 1370.0, fy: 1370.0, cx: 960.0, cy: 540.0, coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]}
+  # NOT a calibration of this camera: the lens of the SO-101 wrist camera as modeled in sim/model/so101.xml (3.6 mm
+  # focal length on a 5.76 mm wide sensor, no distortion). Good enough near the table plane because the base plate
+  # QR codes fix the view; calibrate before trusting positions of anything higher.
+  intrinsics: {width: 1920, height: 1080, fx: 1200.0, fy: 1200.0, cx: 960.0, cy: 540.0, coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]}
