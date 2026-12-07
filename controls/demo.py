@@ -217,9 +217,11 @@ def main():
         arm.run("joints", joints={**LOOK_JOINTS, "shoulder_pan": a.look}, speed=a.speed, label="look")
         start = time.time()
         time.sleep(LOOK_TIME)
-        for tag, obj in sorted(arm.objects().items()):
-            if obj.stamp >= start:
-                print(f"tag {tag:3d} {obj.name:10s} at x {obj.pose.pos[0]:.3f}  y {obj.pose.pos[1]:.3f}")
+        seen = {tag: obj for tag, obj in sorted(arm.objects().items()) if obj.stamp >= start}
+        for tag, obj in seen.items():
+            print(f"tag {tag:3d} {obj.name:10s} at x {obj.pose.pos[0]:.3f}  y {obj.pose.pos[1]:.3f}")
+        if not seen:
+            print("no tags in view")
         return
     cubes, bins = load_objects()
     tags = a.tag or sorted(cubes)
