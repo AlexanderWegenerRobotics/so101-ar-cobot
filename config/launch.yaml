@@ -68,10 +68,11 @@ profiles:
       - node: controls.node:ArmController
         params: {backend: real, gripper_speed: 300, gripper_settle: 0.25}
 
-  real:   # real SO-101 and a USB webcam: AprilTag objects, controller, pass-through supervisor (NO safety checks), no Quest
+  real:   # real SO-101 with the camera on its gripper: AprilTag objects seen while the arm stands still, controller,
+          # pass-through supervisor (NO safety checks), no Quest
     nodes:
-      - node: perception.node:ObjectPublisher
-        params: {source: apriltag, camera: opencv}
+      - node: perception.node:WristObjectPublisher
+        params: {camera: opencv}
       - node: supervisor.passthrough:PassThroughSupervisor
       - node: controls.node:ArmController
         params: {backend: real, gripper_speed: 300, gripper_settle: 0.25}
