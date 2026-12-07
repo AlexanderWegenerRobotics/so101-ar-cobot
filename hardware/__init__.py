@@ -43,6 +43,9 @@ def make_robot(backend=None, cfg=None, world=None):
         disable_torque_on_disconnect=cfg.get("disable_torque_on_disconnect", True),
         max_relative_target=cfg.get("max_relative_target"),
         use_degrees=cfg.get("use_degrees", True),
+        position_p_coefficient=cfg.get("position_p_coefficient", 16),
+        position_i_coefficient=cfg.get("position_i_coefficient", 0),
+        position_d_coefficient=cfg.get("position_d_coefficient", 32),
     )
     if backend == "real":
         from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
