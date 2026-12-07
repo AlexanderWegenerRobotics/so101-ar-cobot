@@ -15,8 +15,12 @@ as the motor bus allows in between.
   command minus measured before the step).
 - stop: a joint move at the given `max_speed` (speed scale 1) is frozen at its fastest point, the way the controller
   stops (the command holds, the servos catch up). Stopping time is from the freeze to the first sample after which
-  no joint leaves STILL_DEG of its final position. Stopping distance is the farthest the gripper and the elbow get
-  from where they were at the freeze. Speed and acceleration peaks are taken before the freeze.
+  the gripper stays within STILL_DISTANCE of where it comes to rest (the last millimeters are a slow creep, they
+  count as distance, not time). Stopping distance is the farthest the gripper and the elbow get from where they
+  were at the freeze. Speed and acceleration peaks are taken before the freeze.
+
+The motor bus sometimes stalls for up to 0.1 s (sample_gap_max_s). Samples next to a stall carry a late time stamp,
+so speed and acceleration peaks of a run with a stall are not reliable; distances are.
 
 Positions come from the joint encoders through the kinematic model. Writes raw.csv (every sample) and summary.csv
 (one row per run) to logs/measure/<time>/ and prints mean and worst case.
@@ -49,19 +53,20 @@ COLLECT_TIME = 1.0
 LATENCY_STEP_DEG = 10.0
 LATENCY_COLLECT_TIME = 0.5
 MOVED_DEG = 0.3
-STILL_DEG = 0.3
+STILL_DISTANCE = 0.005
 SPEED_WINDOW = 0.05
 ACCEL_WINDOW = 0.10
 
 
 def rate(times, values, window):
     """Change of `values` per second over the last `window` seconds, at every sample. 0 until the recording is one
-    window long: over a shorter time one encoder tick already reads as a high speed."""
+    window long (over a shorter time one encoder tick already reads as a high speed) and right after a gap in the
+    samples."""
     earlier = np.searchsorted(times, times - window)
     dt = times - times[earlier]
     change = values - values[earlier]
     size = np.linalg.norm(change, axis=1) if change.ndim > 1 else change
-    return np.divide(size, dt, out=np.zeros(len(times)), where=times - times[0] >= window)
+    return np.divide(size, dt, out=np.zeros(len(times)), where=(times - times[0] >= window) & (dt >= window / 2))
 
 
 def latency_metrics(times, joint, send_time):
@@ -73,9 +78,9 @@ def latency_metrics(times, joint, send_time):
     return {"latency_s": times[moved[0]] - send_time, "sample_period_s": float(np.mean(np.diff(times)))}
 
 
-def stop_metrics(times, joints, tool, elbow, stop_time):
+def stop_metrics(times, tool, elbow, stop_time):
     at_stop = np.flatnonzero(times <= stop_time)[-1]
-    moving = np.flatnonzero(np.any(np.abs(joints - joints[-1]) > STILL_DEG, axis=1))
+    moving = np.flatnonzero(np.linalg.norm(tool - tool[-1], axis=1) > STILL_DISTANCE)
     if len(moving) and moving[-1] >= len(times) - 2:
         raise RuntimeError("the arm was still moving at the end of the recording, raise COLLECT_TIME")
     still = moving[-1] + 1 if len(moving) else 0
@@ -90,7 +95,8 @@ def stop_metrics(times, joints, tool, elbow, stop_time):
             "stopping_time_s": max(times[still] - stop_time, 0.0),
             "tool_stopping_distance_m": np.linalg.norm(tool[at_stop:] - tool[at_stop], axis=1).max(),
             "elbow_stopping_distance_m": np.linalg.norm(elbow[at_stop:] - elbow[at_stop], axis=1).max(),
-            "sample_period_s": float(np.mean(np.diff(times)))}
+            "sample_period_s": float(np.mean(np.diff(times))),
+            "sample_gap_max_s": np.diff(times).max()}
 
 
 class Rig:
@@ -188,7 +194,8 @@ def measure_stop(rig, move, speed):
     rig.hold(SETTLE_TIME, "settle")
     rig.samples = []
     stop_time = rig.move(rig.q_for(end), speed, STOP_FRACTION)
-    return {"stop_time": f"{stop_time:.6f}", **stop_metrics(*rig.arrays(), stop_time)}
+    times, _, tool, elbow = rig.arrays()
+    return {"stop_time": f"{stop_time:.6f}", **stop_metrics(times, tool, elbow, stop_time)}
 
 
 def write_rows(path, rows):
@@ -253,7 +260,8 @@ def main():
         input("Hold the arm, then press Enter to release it")
         rig.robot.disconnect()
     report(summary, ["latency_s", "rest_error_deg", "tool_speed_at_stop", "tool_speed_max", "elbow_speed_max", "tool_accel_max",
-                     "stopping_time_s", "tool_stopping_distance_m", "elbow_stopping_distance_m", "sample_period_s"])
+                     "stopping_time_s", "tool_stopping_distance_m", "elbow_stopping_distance_m", "sample_period_s",
+                     "sample_gap_max_s"])
 
 
 if __name__ == "__main__":
