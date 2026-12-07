@@ -8,3 +8,14 @@ use_rgb: true
 use_depth: false
 rotation: 0
 warmup_s: 1
+
+# Plain USB webcam instead of the RealSense: make_camera("opencv"), in launch.yaml `camera: opencv` on the object
+# publisher. index_or_path from `lerobot-find-cameras opencv`.
+opencv:
+  index_or_path: 1
+  fps: 30
+  width: 1280
+  height: 720
+  # ROUGH GUESS (a 70 degree wide lens, no distortion), not a calibration of this camera. Good enough near the table
+  # plane because the base plate QR codes fix the view; calibrate before trusting positions of anything higher.
+  intrinsics: {width: 1280, height: 720, fx: 915.0, fy: 915.0, cx: 640.0, cy: 360.0, coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]}
