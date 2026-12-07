@@ -9,7 +9,7 @@ class ObjectPublisher(Node):
 
     def setup(self):
         self.rate_hz = self.params.get("rate_hz", self.rate_hz)
-        self.tracker = make_object_tracker(self.params.get("source"))
+        self.tracker = make_object_tracker(self.params.get("source"), camera_backend=self.params.get("camera"))
 
     def step(self):
         objects = self.tracker.get_objects()
