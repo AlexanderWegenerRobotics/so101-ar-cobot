@@ -4,6 +4,7 @@
     python -m controls.demo                # sort every cube the robot may lift
     python -m controls.demo --tag 12       # one cube
     python -m controls.demo --home         # just go home
+    python -m controls.demo --pose 0.20 0 0.05   # tool to x y z (m, base frame), pointing straight down
 
 Uses `objects` for poses and task/objects.py for colors and the too-heavy flag. Heavy cubes are skipped, like the
 task node will hand them to the human.
@@ -190,6 +191,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tag", type=int, action="append")
     ap.add_argument("--home", action="store_true")
+    ap.add_argument("--pose", type=float, nargs=3, metavar=("X", "Y", "Z"))
     ap.add_argument("--speed", type=float, default=0.12)
     ap.add_argument("--grasp-offset", type=float, default=0.0, help="tool z relative to the cube center")
     ap.add_argument("--approach", type=float, default=0.06)
@@ -200,6 +202,9 @@ def main():
     arm = Arm()
     if a.home:
         arm.run("home", label="home")
+        return
+    if a.pose:
+        arm.pose(a.pose, speed=a.speed, label="pose")
         return
     cubes, bins = load_objects()
     tags = a.tag or sorted(cubes)
