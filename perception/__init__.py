@@ -23,6 +23,18 @@ def make_apriltag_tracker(cfg, camera_backend=None):
     return AprilTagTracker(camera, calibrate_camera(camera), build_registry(manifest), manifest["tag_family"])
 
 
+def make_wrist_tracker(cfg, camera_backend=None):
+    from hardware import load_robot_config, make_camera
+    from perception.apriltag_tracker import build_registry
+    from perception.wrist_camera import WristTagTracker
+
+    manifest = json.loads((ROOT / cfg["manifest"]).read_text())
+    camera = make_camera(camera_backend)
+    camera.connect()
+    joint_map = load_robot_config().get("sim", {}).get("joint_map", {})
+    return WristTagTracker(camera, build_registry(manifest), manifest["tag_family"], joint_map)
+
+
 def make_object_tracker(source=None, cfg=None, world=None, camera_backend=None):
     cfg = cfg or load_perception_config()
     source = source or cfg["source"]
@@ -32,4 +44,6 @@ def make_object_tracker(source=None, cfg=None, world=None, camera_backend=None):
         return GroundTruthTracker(world or get_sim_world())
     if source == "apriltag":
         return make_apriltag_tracker(cfg, camera_backend)
-    raise ValueError(f"unknown source {source!r}, use 'ground_truth' or 'apriltag'")
+    if source == "apriltag_wrist":
+        return make_wrist_tracker(cfg, camera_backend)
+    raise ValueError(f"unknown source {source!r}, use 'ground_truth', 'apriltag' or 'apriltag_wrist'")
