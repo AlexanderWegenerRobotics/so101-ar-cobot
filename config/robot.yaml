@@ -1,7 +1,7 @@
 name: so101
 backend: sim
 id: so101_follower
-port: /dev/tty.usbmodem58760431541
+port: /dev/tty.usbmodem5CE51157671
 calibration_dir: config/calibration
 use_degrees: true
 max_relative_target: null
