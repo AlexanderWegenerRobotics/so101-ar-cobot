@@ -4,6 +4,7 @@ distance of the gripper and the elbow, top speed and acceleration.
     python -m controls.measure                               every test, 10 runs each
     python -m controls.measure --speeds 0.05 --runs 1        slow first try
     python -m controls.measure --tests stop --moves pan
+    python -m controls.measure --tests bus                   3 minutes of bus timing, the arm holds still
 
 Talks to the robot directly (no bus, no controller node), with the controller's own planner and trajectory, so the
 motion is what the controller would send. Commands go out at the controller's 60 Hz and the encoders are read as fast
@@ -18,6 +19,8 @@ as the motor bus allows in between.
   the gripper stays within STILL_DISTANCE of where it comes to rest (the last millimeters are a slow creep, they
   count as distance, not time). Stopping distance is the farthest the gripper and the elbow get from where they
   were at the freeze. Speed and acceleration peaks are taken before the freeze.
+- bus: the arm holds its pose with the controller's bus traffic (commands at 60 Hz, encoders read at 30 Hz) and
+  every call is timed. slow_calls counts the ones above SLOW_CALL.
 
 The motor bus sometimes stalls for up to 0.1 s (sample_gap_max_s). Samples next to a stall carry a late time stamp,
 so speed and acceleration peaks of a run with a stall are not reliable; distances are.
@@ -46,6 +49,8 @@ MOVES = {"pan": ({"shoulder_pan": -50.0}, {"shoulder_pan": 50.0}),
          "lift": ({"shoulder_lift": -35.0}, {"shoulder_lift": 25.0}),
          "elbow": ({"elbow_flex": -40.0}, {"elbow_flex": 30.0})}
 SEND_PERIOD = 1 / 60
+READ_EVERY = 2
+SLOW_CALL = 0.010
 RETURN_SPEED = 0.05
 SETTLE_TIME = 0.5
 STOP_FRACTION = 0.5
@@ -198,6 +203,25 @@ def measure_stop(rig, move, speed):
     return {"stop_time": f"{stop_time:.6f}", **stop_metrics(times, tool, elbow, stop_time)}
 
 
+def measure_bus(rig, seconds):
+    calls = []
+    for tick in range(int(seconds / SEND_PERIOD)):
+        start = time.time()
+        rig.send()
+        calls.append((start, "send", time.time() - start))
+        if tick % READ_EVERY == 0:
+            read_start = time.time()
+            rig.read()
+            calls.append((read_start, "read", time.time() - read_start))
+        time.sleep(max(start + SEND_PERIOD - time.time(), 0.0))
+    metrics = {}
+    for kind in ("send", "read"):
+        d = np.array([duration for _, k, duration in calls if k == kind])
+        metrics.update({f"{kind}_mean_s": d.mean(), f"{kind}_max_s": d.max(),
+                        f"{kind}_slow_calls": int(np.sum(d > SLOW_CALL))})
+    return metrics, calls
+
+
 def write_rows(path, rows):
     keys = []
     for r in rows:
@@ -223,11 +247,12 @@ def report(summary, keys):
 
 def main():
     parser = argparse.ArgumentParser(description="Measure the real arm's latency, speed and stopping behaviour")
-    parser.add_argument("--tests", nargs="+", choices=["latency", "stop"], default=["latency", "stop"])
+    parser.add_argument("--tests", nargs="+", choices=["latency", "stop", "bus"], default=["latency", "stop"])
     parser.add_argument("--moves", nargs="+", choices=list(MOVES), default=list(MOVES))
     parser.add_argument("--speeds", type=float, nargs="+", default=[0.10, 0.175, 0.25],
                         help="max_speed of the goal in m/s, the task node uses 0.25")
     parser.add_argument("--runs", type=int, default=10)
+    parser.add_argument("--seconds", type=float, default=180.0, help="length of the bus test")
     args = parser.parse_args()
 
     out = ROOT / "logs" / "measure" / time.strftime("%Y%m%d_%H%M%S")
@@ -251,7 +276,12 @@ def main():
                         summary.append({**tags, **measure_stop(rig, move, speed)})
                         raw += rig.raw_rows(tags)
                         print(f"stop {move} at {speed}: run {run + 1} of {args.runs}")
-        rig.move(rig.q_for({}), RETURN_SPEED)
+            rig.move(rig.q_for({}), RETURN_SPEED)
+        if "bus" in args.tests:
+            tags = {"test": "bus", "name": "hold", "speed": "", "run": 0}
+            metrics, calls = measure_bus(rig, args.seconds)
+            summary.append({**tags, **metrics})
+            raw += [{**tags, "time": f"{t:.6f}", "phase": kind, "duration_s": round(d, 6)} for t, kind, d in calls]
     finally:
         if raw:
             write_rows(out / "raw.csv", raw)
@@ -259,9 +289,10 @@ def main():
             print(f"\nwrote {out}")
         input("Hold the arm, then press Enter to release it")
         rig.robot.disconnect()
-    report(summary, ["latency_s", "rest_error_deg", "tool_speed_at_stop", "tool_speed_max", "elbow_speed_max", "tool_accel_max",
-                     "stopping_time_s", "tool_stopping_distance_m", "elbow_stopping_distance_m", "sample_period_s",
-                     "sample_gap_max_s"])
+    report(summary, ["latency_s", "rest_error_deg", "tool_speed_at_stop", "tool_speed_max", "elbow_speed_max",
+                     "tool_accel_max", "stopping_time_s", "tool_stopping_distance_m", "elbow_stopping_distance_m",
+                     "sample_period_s", "sample_gap_max_s", "send_mean_s", "send_max_s", "send_slow_calls",
+                     "read_mean_s", "read_max_s", "read_slow_calls"])
 
 
 if __name__ == "__main__":
