@@ -63,9 +63,10 @@ def rate(times, values, window):
 
 def latency_metrics(times, joint, send_time):
     before = joint[times <= send_time][-1]
-    moved = np.flatnonzero((times > send_time) & (np.abs(joint - before) > MOVED_DEG))
+    change = np.abs(joint - before)
+    moved = np.flatnonzero((times > send_time) & (change > MOVED_DEG))
     if len(moved) == 0:
-        raise RuntimeError("the joint did not move after the step command")
+        raise RuntimeError(f"the joint moved only {change.max():.2f} deg after the step command")
     return {"latency_s": times[moved[0]] - send_time, "sample_period_s": float(np.mean(np.diff(times)))}
 
 
@@ -226,6 +227,7 @@ def main():
             for joint in ARM_JOINTS:
                 for run in range(args.runs):
                     tags = {"test": "latency", "name": joint, "speed": "", "run": run}
+                    print(f"latency {joint}: run {run + 1} of {args.runs}")
                     summary.append({**tags, **measure_latency(rig, joint, LATENCY_STEP_DEG * (-1) ** run)})
                     raw += rig.raw_rows(tags)
         if "stop" in args.tests:
