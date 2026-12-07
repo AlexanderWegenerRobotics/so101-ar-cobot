@@ -1,74 +1,76 @@
-profiles:
-  dev:
-    sim: {viewer: false}
-    nodes:
-      - node: perception.node:ObjectPublisher
-      - node: supervisor.node:SafetySupervisor
-      - node: controls.node:ArmController
-        params: {gripper_speed: 300, gripper_settle: 0.25}
-      - node: hardware.workspace:WorkspacePublisher
-      - node: sim.hand:SimHand
-        params: {source: agent, side: right, agent: {deviate: 0.2}}   # sim human doing its part of the plan; "off": no hand, scripted: reaches over the cubes (supervisor tests)
-      - node: estimation.node:HandStateEstimator
-      - node: task.node:TaskManager
-        params: {autostart: true, alpha: 0.5, speed: 0.25}
+# Supervisor settings, i.e. how close a hand may get to the arm before it slows or stops.
+# The UPPAAL model (supervisor/uppaal/safe_hands_v2.xml) is generated from these numbers:
+# after changing anything here run `python supervisor/uppaal/gen_model.py --verify`.
+rate_hz: 30
+arm_max_age: 0.2      # s, arm/state older than this means stop
+enabled: true         # false: only monitor and log, never slow the arm (baseline trials)
 
-  dev_viewer:
-    sim: {viewer: true}
-    nodes:
-      - node: perception.node:ObjectPublisher
-      - node: supervisor.node:SafetySupervisor
-      - node: controls.node:ArmController
-        params: {gripper_speed: 300, gripper_settle: 0.25}
-      - node: hardware.workspace:WorkspacePublisher
-      - node: sim.hand:SimHand
-        params: {source: agent, side: right, agent: {deviate: 0.2}}   # sim human doing its part of the plan; "off": no hand, scripted: reaches over the cubes (supervisor tests)
-      - node: estimation.node:HandStateEstimator
-      - node: task.node:TaskManager
-        params: {autostart: true, alpha: 0.5, speed: 0.25}
+# Separation distance S = v_h*(T_r + T_s) + v_r*T_r + v_r*T_s/2 + C, with T_r = latency + 1/rate_hz.
+# Stop below S, slow (speed_scale 0 to 1) between S and S + slow_buffer.
+# arm_speed and stop_time are measured on the real arm (python -m controls.measure, Dec 7, servo position gain 32,
+# goal max_speed 0.25). latency is the hand tracking estimate plus the measured command latency.
+hand_speed: 0.5       # m/s, assumed max hand speed (ISO 13855 uses 2.0, which gives S around 0.5 m)
+latency: 0.15         # s, hand tracking + bus (0.05, estimate) + command sent to servos moving (0.10, measured)
+arm_speed: 0.66       # m/s, at speed_scale 1 (measured gripper peak, pan sweep)
+stop_time: 0.18       # s, full speed to standstill; arm_speed * stop_time / 2 covers the measured 0.058 m
+margin: 0.075         # m, C: tracking error and finger size (5 cm) plus 2.5 cm so S passes the UPPAAL check
+tracking_error: 0.05  # m, how far a hand detection can be off; only the UPPAAL model uses it
+slow_buffer: 0.15     # m
 
-  quest:
-    sim: {viewer: true}
-    nodes:
-      - node: perception.node:ObjectPublisher
-      - node: supervisor.node:SafetySupervisor
-        params: {ssm: {active_hand: right}}   # study assumption: left hand stays out of the cell, its tracking loss is ignored
-      - node: controls.node:ArmController
-        params: {gripper_speed: 300, gripper_settle: 0.25}
-      - node: hardware.workspace:WorkspacePublisher
-      - node: sim.hand:SimHand
-        params: {source: bus}
-      - node: estimation.node:HandStateEstimator
-      - node: task.node:TaskManager
-        params: {autostart: false, alpha: 0.5, speed: 0.25}   # waits for Go on the wrist menu
-      - node: interfaces.quest_bridge:QuestBridge
+# Geometry: distances are between link segments and hand joints, minus these radii.
+link_radius: 0.03     # m
+finger_radius: 0.01   # m
+hysteresis: 0.06      # m, a stop is released only above S + hysteresis; above tracking_error, or one far detection
+                      # (the tracking jitter) releases it
 
-  vr:
-    sim: {viewer: true}
-    nodes:
-      - node: perception.node:ObjectPublisher
-      - node: supervisor.node:SafetySupervisor
-        params: {ssm: {active_hand: right}}   # study assumption: left hand stays out of the cell, its tracking loss is ignored
-      - node: controls.node:ArmController
-        params: {gripper_speed: 300, gripper_settle: 0.25}
-      - node: hardware.workspace:WorkspacePublisher
-      - node: sim.hand:SimHand
-        params: {source: bus}
-      - node: estimation.node:HandStateEstimator
-      - node: task.node:TaskManager
-        params: {autostart: false, alpha: 0.5, speed: 0.25}   # waits for Go on the wrist menu
-      - node: sim.scene_stream:SceneStreamer
-        params: {rate_hz: 60}
-      - node: sim.control:SimControl
-      - node: interfaces.quest_bridge:QuestBridge
-
-  real_arm:   # the real SO-101 alone: controller and pass-through supervisor (NO safety checks), no camera, no Quest
-    nodes:
-      - node: supervisor.passthrough:PassThroughSupervisor
-      - node: controls.node:ArmController
-        params: {backend: real, gripper_speed: 300, gripper_settle: 0.25}
-
-  measure:
-    sim: {viewer: false}
-    nodes:
-      - node: controls.node:ArmController
+# Velocity based speed and separation monitoring (ISO 10218-2:2025, formerly ISO/TS 15066). Read with
+# interfaces.config.load_ssm_config(). The fixed S above stays the guaranteed fallback (and what UPPAAL checks).
+# S_p = v_h*(T_r + T_s) + v_r*T_r + S_s + C + Z_d + Z_r
+#   v_h  closing speed of the hand (Kalman), or human_speed_fallback in fallback
+#   T_r  reaction time = LatencyReport.total_p95 + 1/rate_hz + command_latency
+#   T_s  stopping_time, S_s stopping_distance, C intrusion_distance
+#   Z_d  sigma_factor * hand position std along the separation direction (Kalman covariance)
+#   Z_r  robot_position_uncertainty
+ssm:
+  enabled: true
+  sigma_factor: 3.0                 # Z_d = sigma_factor * std
+  human_speed_fallback: 2.0         # m/s, ISO 13855 K near the hazard
+  human_speed_fallback_far: 1.6     # m/s, ISO 13855 K when the separation is above far_distance
+  far_distance: 0.5                 # m
+  human_speed_min: 0.0              # m/s, lower clamp on the closing speed used in S_p (0: receding hand adds nothing)
+  # Measured on the real arm with controls/measure.py (Dec 7, servo position gain 32, worst of 10 runs per move
+  # at goal max_speed 0.25).
+  command_latency: 0.10             # s, command sent to servos moving (worst 0.070) plus the longest motor bus
+                                    # stall at the controller's rates (0.030 in 3 minutes)
+  stopping_time: 0.13               # s, T_s: stop to gripper within 5 mm of rest (worst 0.122)
+  stopping_distance: 0.06           # m, S_s: gripper travel after the stop (worst 0.058, elbow 0.016)
+  intrusion_distance: 0.05          # m, C: finger reach beyond the tracked palm sphere
+  human_position_uncertainty: 0.05  # m, Z_d in fallback (no usable covariance)
+  robot_position_uncertainty: 0.02  # m, Z_r: gripper against its command at rest (measured, worst 0.018)
+  hand_radius: 0.10                 # m, palm sphere around HandState.position
+  slow_buffer: 0.10                 # m, slow down between S_p and S_p + slow_buffer
+  hysteresis: 0.06                  # m, above tracking_error (see hysteresis above)
+  fallback_recovery_time: 0.5       # s, conditions must be fine this long before leaving FALLBACK
+  standstill_joint_speed: 2.0       # deg/s, every joint below this counts as standstill. TUNE ON THE REAL ARM: one
+                                    # STS3215 tick (~0.09 deg) per 30 Hz arm/state is ~2.6 deg/s, so 2.0 can't tell
+                                    # a tick of noise from motion (false "arm moving" stops, no standstill).
+  standstill_time: 0.2              # s, standstill this long before MONITORED_STOP
+  handover_position_tolerance: 0.015 # m, tool within this of the handover target for MONITORED_STOP
+  gripper_open_threshold: 60        # 0..100, gripper above this means released (RELEASE -> RETREAT)
+  # Lost hand (HandState invalid: tracking lost, stale, low confidence, covariance). reachable_set: keep the last
+  # valid palm and let it grow at human_speed_fallback (ISO 13855, 2.0 m/s) since that sample; the hand counts in SSM
+  # as the nearest point of that sphere approaching at 2.0 m/s, and FALLBACK starts only once the sphere could be
+  # inside its S_p. This keeps the ISO human speed bound, it is not an ignore rule. fallback: any invalid hand means
+  # FALLBACK right away (the behavior before Dec 3). A hand never valid since startup always means FALLBACK.
+  lost_hand_model: reachable_set    # reachable_set | fallback
+  # Operating assumption for the study, OFF by default (both). left / right: only that hand is the operator's working
+  # hand; the other one is assumed to stay out of the workspace, so its tracking loss is ignored (it still counts in
+  # SSM whenever it is tracked). Only valid if the study protocol enforces it.
+  active_hand: both                 # both | left | right
+  hand_accel_max: 5.0               # m/s^2, > 0: S_p bounds the hand's acceleration instead of holding its measured
+                                    # speed (ssm.protective_distance_accel). 0: the measured speed is held.
+                                    # An assumption about the operator, not measured
+  hand_speed_max: 0.5               # m/s, the hand never closes faster than this (with hand_accel_max), as hand_speed
+  hand_speed_error: 0.1             # m/s, added to the measured closing speed (Kalman lag and noise)
+  arm_accel: 3.0                    # m/s^2, max acceleration of any arm point toward a hand (measured gripper peak
+                                    # 2.3 m/s^2 at goal max_speed 0.25)
