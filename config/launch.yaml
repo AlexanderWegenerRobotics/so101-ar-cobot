@@ -62,6 +62,12 @@ profiles:
       - node: sim.control:SimControl
       - node: interfaces.quest_bridge:QuestBridge
 
+  real_arm:   # the real SO-101 alone: controller and pass-through supervisor (NO safety checks), no camera, no Quest
+    nodes:
+      - node: supervisor.passthrough:PassThroughSupervisor
+      - node: controls.node:ArmController
+        params: {backend: real, gripper_speed: 300, gripper_settle: 0.25}
+
   measure:
     sim: {viewer: false}
     nodes:
