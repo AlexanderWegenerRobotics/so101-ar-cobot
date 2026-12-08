@@ -199,7 +199,7 @@ def main():
     ap.add_argument("--pose", type=float, nargs=3, metavar=("X", "Y", "Z"))
     ap.add_argument("--gripper", type=float, help="with --pose: gripper opening after the move")
     ap.add_argument("--look", type=float, metavar="PAN_DEG")
-    ap.add_argument("--speed", type=float, default=0.12)
+    ap.add_argument("--speed", type=float, default=0.15)
     ap.add_argument("--grasp-offset", type=float, default=0.0, help="tool z relative to the cube center")
     ap.add_argument("--approach", type=float, default=0.06)
     ap.add_argument("--drop-height", type=float, default=0.10, help="tool z above the bin floor")
