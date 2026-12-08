@@ -111,6 +111,7 @@ profiles:
       - node: supervisor.camera_guard:CameraGuard
         params: {camera: opencv, slow_size: 0.12, stop_size: 0.25, clear_time: 0.5, width: 1920, height: 1080}
 
+
   sim_apriltag:     # sim, objects from AprilTag detection on the rendered table camera (not ground truth), robot sorts
                     # alone with the pass-through supervisor
     sim: {viewer: true}
