@@ -159,10 +159,10 @@ def test_inline_planning_accepts_in_the_same_step(make):
     assert statuses(c, "g1")[:2] == ["accepted", "running"] and c.phase == "move"
 
 
-def test_retreat_kind_is_accepted_and_ends_at_home(make):
-    c = make(plan_in_thread=False)
-    c.q_cmd = c.planner.plan_pose(c.home_q, (TARGET.pos, TARGET.pitch, TARGET.roll), 0.2)[0][-1].q[-1].copy()
+def run_retreat(c, target=TARGET):
+    c.q_cmd = c.planner.plan_pose(c.home_q, (target.pos, target.pitch, target.roll), 0.2)[0][-1].q[-1].copy()
     c.robot.joints.update(c.kin.q_to_robot(c.q_cmd))
+    start = c.kin.fk(c.q_cmd)[0]
     c.sub.queue += [safe(), (Topic.ARM_COMMAND, ArmGoal("r1", "retreat", max_speed=0.3))]
     for _ in range(600):
         c.step()
@@ -171,7 +171,23 @@ def test_retreat_kind_is_accepted_and_ends_at_home(make):
         if "succeeded" in statuses(c, "r1"):
             break
     assert statuses(c, "r1")[0] == "accepted" and statuses(c, "r1")[-1] == "succeeded"
+    return start, c.kin.fk(c.q_cmd)[0]
+
+
+def test_retreat_kind_is_accepted_and_ends_at_home(make):
+    c = make(plan_in_thread=False, retreat_home=True)
+    run_retreat(c)
     assert np.allclose(c.q_cmd, c.home_q, atol=1e-6)
+
+
+def test_retreat_without_home_lifts_and_backs_off_only(make):
+    c = make(plan_in_thread=False)
+    assert not c.retreat_home
+    start, end = run_retreat(c, ToolTarget([0.28, 0.06, 0.18], 0.0, 0.0))
+    assert not np.allclose(c.q_cmd, c.home_q, atol=1e-3)
+    assert end[2] - start[2] == pytest.approx(c.retreat_lift, abs=0.005)
+    axis = c.kin.pan_axis[:2]
+    assert np.linalg.norm(start[:2] - axis) - np.linalg.norm(end[:2] - axis) == pytest.approx(c.retreat_back, abs=0.005)
 
 
 def test_unreachable_goal_rejected_from_the_worker(make):

@@ -82,7 +82,10 @@ class ArmController(Node):
         self.blocked_error = p.get("blocked_error", 0.2)
         self.blocked_time = p.get("blocked_time", 0.5)
         self.blocked_since = None
-        self.retreat_lift = p.get("retreat_lift", load_handover_config().retreat_lift)
+        hcfg = load_handover_config()
+        self.retreat_lift = p.get("retreat_lift", hcfg.retreat_lift)
+        self.retreat_back = p.get("retreat_back", hcfg.retreat_back)
+        self.retreat_home = p.get("retreat_home", hcfg.retreat_home)
         self.plan_in_thread = p.get("plan_in_thread", True)
         self.plan_lock = threading.Lock()
         self.pending = None
@@ -209,7 +212,8 @@ class ArmController(Node):
                 raise ValueError("gripper goal without gripper value")
             return Trajectory([]), None, note
         if goal.kind == "retreat":
-            segs = self.planner.plan_retreat(q_start, self.retreat_lift, self.home_q, v)
+            segs = self.planner.plan_retreat(q_start, self.retreat_lift, self.home_q, v, self.retreat_back,
+                                             self.retreat_home)
         elif goal.kind == "home":
             segs = [self.planner.joint(q_start, self.home_q, v, "home")] if not np.allclose(q_start, self.home_q) else []
         elif goal.kind == "joints":

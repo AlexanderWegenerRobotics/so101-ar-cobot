@@ -9,7 +9,10 @@ taken_memory: 1.0          # s, the hand counts as near for this long after it w
 predict_horizon: 0.15      # s, hand state is predicted this far ahead once, when the handover point is placed
 standoff: 0.08             # m, handover point sits this far from the predicted palm towards the robot
 pitch: 0.0                 # rad, tool pitch at the handover point (0 = horizontal, cube offered sideways)
-retreat_lift: 0.06         # m, retreat goes up by this before going home
+retreat_lift: 0.06         # m, retreat goes up by this
+retreat_back: 0.05         # m, and back toward the base by this, in one straight move
+retreat_home: false        # true: the retreat ends at home. false: it ends there; the next requested cube is fetched
+                           # from there, with no request the task sends the arm home after idle_home_delay
 reachable_region:          # base frame box the handover point is clamped into
   x: [0.15, 0.30]
   y: [-0.15, 0.15]

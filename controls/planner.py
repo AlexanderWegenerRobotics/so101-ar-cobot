@@ -249,20 +249,29 @@ class Planner:
         raise Unreachable(f"no reachable handover point between {np.round(start, 3).tolist()} and "
                           f"{np.round(end, 3).tolist()}")
 
-    def plan_retreat(self, q_start, lift, home_q, v):
-        """Retreat after a handover: straight up by `lift` keeping pitch and roll (skipped if not reachable),
-        then a joint move home, blended into one motion that ends at standstill."""
+    def plan_retreat(self, q_start, lift, home_q, v, back=0.0, go_home=True):
+        """Retreat after a handover: up by `lift` and `back` toward the pan axis, keeping pitch and roll, in one
+        straight tool move (lift only if that is out of reach), then a joint move home if `go_home`, blended into one
+        motion that ends at standstill. Without go_home it ends next to the handover point, out of the hand's way, so
+        the next cube can be fetched from there; if neither move is reachable it still goes home."""
         q = np.array(q_start, float)
         segments = []
-        if lift > 0:
-            p0, pitch0, roll0 = self.kin.fk(q)
-            top = p0 + np.array([0.0, 0.0, lift])
+        p0, pitch0, roll0 = self.kin.fk(q)
+        radial = np.append(p0[:2] - self.kin.pan_axis[:2], 0.0)
+        n = float(np.linalg.norm(radial))
+        tops = []
+        if lift > 0 or back > 0:
+            tops.append(p0 + np.array([0.0, 0.0, lift]) - (back * radial / n if n > 1e-6 else 0.0))
+        if lift > 0 and back > 0:
+            tops.append(p0 + np.array([0.0, 0.0, lift]))
+        for top in tops:
             try:
                 segments.append(self.cartesian(q, (p0, pitch0, roll0), (top, pitch0, roll0), v, "lift"))
                 q = segments[-1].q[-1]
+                break
             except Unreachable:
                 pass
-        if not np.allclose(q, home_q):
+        if (go_home or not segments) and not np.allclose(q, home_q):
             segments.append(self.joint(q, home_q, v, "home"))
         return self.blend(segments, v) if segments else []
 
@@ -275,7 +284,7 @@ class Planner:
             if z - p0[2] < self.cfg.min_vertical:
                 return start
             top = np.array([p0[0], p0[1], z])
-            pitch_l = self.feasible_pitch(top, pitch0, roll0, q)
+            pitch_l = self.feasible_pitch(top, pitch0, roll0, q, modes=(True,))
             if pitch_l is not None:
                 return (top, pitch_l, roll0)
         raise Unreachable(f"cannot lift to {heights[0]:.2f} m here")

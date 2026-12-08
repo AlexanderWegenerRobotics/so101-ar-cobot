@@ -166,7 +166,7 @@ class TaskManager(Node):
         self.sent = {}
         self.held = {}
         self.handover = HandoverMachine(self._goal, lambda g: self.publish(Topic.HANDOVER_GOAL, g), self._say,
-                                        speed=p.get("handover_speed", 0.15), propose_time=p.get("propose_time", 0.5),
+                                        speed=p.get("handover_speed", 0.15), propose_time=p.get("propose_time", 0.0),
                                         release_timeout=p.get("release_timeout", 20.0),
                                         gripper_open=p.get("handover_gripper_open", 90.0))
         self.metrics = RunMetrics(self.log, p.get("metrics_dir"))
@@ -466,6 +466,7 @@ class TaskManager(Node):
             j.goal_id = None
             if self.handover.phase == Phase.PICK:
                 self.handover.grasped(j.step_started)
+                self._say(f"tag {j.tag} grasped, computing the handover point")
             else:
                 self.handover.resume(j.step_started)
         self.changed = True
@@ -640,6 +641,8 @@ class TaskManager(Node):
         self.log.info(f"handover point for tag {j.tag}: palm {np.round(pos, 3).tolist()} predicted "
                       f"{np.round(predicted, 3).tolist()} -> {goal.target.pos} pitch {math.degrees(pitch):.0f} deg"
                       + ("" if side else " (default spot)"))
+        self._say(f"tag {j.tag}: handover point set, planning the path to you"
+                  + ("" if side else " (no hand seen, default spot)"))
         self.changed = True
         return True
 
@@ -682,7 +685,7 @@ class TaskManager(Node):
             self.metrics.job_ended(now, j.tag, "handed over")
             self.last_robot_tag = j.tag
             self.job = None
-            self.at_home = True
+            self.at_home = self.handover_cfg.retreat_home
             self.changed = True
         elif isinstance(ev, tuple):
             self._handover_cancelled(ev[1])

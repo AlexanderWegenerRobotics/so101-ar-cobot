@@ -134,7 +134,7 @@ def test_full_handover_through_the_node(node, tmp_path):
     g = last_goal(n)
     assert g.kind == "retreat"
     reply(n)
-    assert n.job is None
+    assert n.job is None and not n.at_home
     end = n.pub.of(Topic.HANDOVER_GOAL)[-1]
     assert isinstance(end, HandoverGoal) and not end.active and end.goal_id == goals[0].goal_id
     assert len(n.pub.of(Topic.HANDOVER_GOAL)) == 2
@@ -373,3 +373,20 @@ def test_cube_selected_for_the_robot_is_not_planned_back_to_the_human(sorting):
     n.dirty = "test"
     pump(n, (Topic.OBJECTS, objects()))
     assert n.plan.assignments[12].owner == "human"
+
+
+def test_after_a_handover_the_arm_goes_home_only_without_a_waiting_request(node):
+    n = node
+    pump(n, (Topic.OBJECTS, objects()))
+    n.at_home, n.idle_home_delay = False, 0.0
+    pump(n, (Topic.OPERATOR_COMMAND, OperatorCommand(kind="select_object", tag_id=11)))
+    pump(n)
+    assert n.home_goal is None and n.job is not None and n.job.tag == 11
+    assert last_goal(n).kind == "pose"
+    n.handover.abort(drop=True)
+    n.job = None
+    n.tracks[11].status = "done"
+    pump(n)
+    time.sleep(0.01)
+    pump(n)
+    assert n.home_goal is not None and last_goal(n).kind == "home"

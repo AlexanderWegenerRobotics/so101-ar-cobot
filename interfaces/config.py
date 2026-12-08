@@ -121,6 +121,8 @@ class HandoverConfig:
     pitch: float
     retreat_lift: float
     reachable_region: Region
+    retreat_back: float = 0.05
+    retreat_home: bool = False
 
 
 def _build(cls, data, where):
