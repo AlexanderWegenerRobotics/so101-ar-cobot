@@ -138,7 +138,7 @@ def test_fallback_distance_follows_iso_13855_and_never_undercuts_fixed_s(cfg):
             + s.robot_position_uncertainty)
     far = max(s.human_speed_fallback_far * (t_r + s.stopping_time) + rest, s.far_distance)
     assert ssm_math.fallback_distance(0.2, 0.5, s, 0.1, 30.0) == pytest.approx(far)
-    assert ssm_math.fallback_distance(0.9, 0.5, s, 0.1, 30.0) == pytest.approx(0.9)
+    assert ssm_math.fallback_distance(far + 0.1, 0.5, s, 0.1, 30.0) == pytest.approx(far + 0.1)
     slow = load_ssm_config({"human_speed_fallback": 0.5})
     near = 0.5 * (t_r + s.stopping_time) + rest
     assert near < s.far_distance
@@ -262,7 +262,7 @@ def test_tracking_loss_falls_back_and_recovers():
 
 def test_tracking_loss_far_away_keeps_moving_in_fallback():
     rig = Rig(ssm={"lost_hand_model": "fallback"})
-    rig.hand = rig.tool() + np.array([0.9, 0.0, 0.2])
+    rig.hand = rig.tool() + np.array([rig.node.S_fallback + 0.3, 0.0, 0.2])
     rig.run(0.3)
     rig.hand_valid, rig.hand_tracked = False, False
     s = rig.tick()
@@ -402,7 +402,7 @@ def test_stale_latency_report_falls_back():
 def test_covariance_too_large_falls_back():
     global COV
     rig = Rig()
-    rig.hand = rig.tool() + np.array([0.9, 0.0, 0.2])
+    rig.hand = rig.tool() + np.array([rig.node.S_fallback + 0.3, 0.0, 0.2])
     rig.run(0.3)
     old, COV = COV, np.diag([0.2 ** 2] * 3 + [0.1] * 3).tolist()
     try:
