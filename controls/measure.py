@@ -1,10 +1,13 @@
 """Measure the real arm for the `ssm:` numbers in config/supervisor.yaml: command latency, stopping time, stopping
-distance of the gripper and the elbow, top speed and acceleration.
+distance of the gripper and the elbow, top speed and acceleration, and how far the gripper really is from where the
+joint angles say it is.
 
-    python -m controls.measure                               every test, 10 runs each
+    python -m controls.measure                               latency and stop tests, 10 runs each
+    python -m controls.measure --tests latency stop bus position     every test
     python -m controls.measure --speeds 0.05 --runs 1        slow first try
     python -m controls.measure --tests stop --moves pan
     python -m controls.measure --tests bus                   3 minutes of bus timing, the arm holds still
+    python -m controls.measure --tests position --runs 1     one round of touching the printed crosses
 
 Talks to the robot directly (no bus, no controller node), with the controller's own planner and trajectory, so the
 motion is what the controller would send. Commands go out at the controller's 60 Hz and the encoders are read as fast
@@ -21,17 +24,24 @@ as the motor bus allows in between.
   were at the freeze. Speed and acceleration peaks are taken before the freeze.
 - bus: the arm holds its pose with the controller's bus traffic (commands at 60 Hz, encoders read at 30 Hz) and
   every call is timed. slow_calls counts the ones above SLOW_CALL.
+- position: the torque goes off and, once per run, the jaw tips are held by hand on each cross of the sheet from
+  `python -m tools.print_targets` (TARGETS_MM). The distance between two crosses calculated from the joint angles is
+  compared with the printed one (distance_error_m, per pair of crosses), and the calculated heights of the crosses,
+  which all lie on the flat table, are compared with each other (height_spread_m). No ruler needed: the printer
+  sets the true distances. Runs last, the arm stays limp after it.
 
 The motor bus sometimes stalls for up to 0.1 s (sample_gap_max_s). Samples next to a stall carry a late time stamp,
 so speed and acceleration peaks of a run with a stall are not reliable; distances are.
 
-Positions come from the joint encoders through the kinematic model. Writes raw.csv (every sample) and summary.csv
-(one row per run) to logs/measure/<time>/ and prints mean and worst case.
+Positions come from the joint encoders through the kinematic model. Writes raw.csv (every sample), summary.csv
+(one row per run) and results.csv (mean and worst case of every metric) to logs/measure/<time>/ and prints the
+results.
 
 Hold the arm upright when it starts and again before pressing Enter at the end: the arm goes limp on disconnect.
 """
 import argparse
 import csv
+import itertools
 import math
 import time
 from pathlib import Path
@@ -48,6 +58,9 @@ ELBOW_BODY = "lower_arm"
 MOVES = {"pan": ({"shoulder_pan": -50.0}, {"shoulder_pan": 50.0}),
          "lift": ({"shoulder_lift": -35.0}, {"shoulder_lift": 25.0}),
          "elbow": ({"elbow_flex": -40.0}, {"elbow_flex": 30.0})}
+# Crosses of the position test sheet in mm: (away from the robot, to the robot's left), from the center cross.
+TARGETS_MM = {"center": (0.0, 0.0), "near": (-80.0, 0.0), "far": (80.0, 0.0), "left": (0.0, 80.0),
+              "right": (0.0, -80.0)}
 SEND_PERIOD = 1 / 60
 READ_EVERY = 2
 SLOW_CALL = 0.010
@@ -61,6 +74,11 @@ MOVED_DEG = 0.3
 STILL_DISTANCE = 0.005
 SPEED_WINDOW = 0.05
 ACCEL_WINDOW = 0.10
+POSITION_HOLD_TIME = 0.5
+METRICS = ["latency_s", "rest_error_deg", "tool_speed_at_stop", "tool_speed_max", "elbow_speed_max", "tool_accel_max",
+           "stopping_time_s", "tool_stopping_distance_m", "elbow_stopping_distance_m", "distance_error_m",
+           "height_spread_m", "sample_period_s", "sample_gap_max_s", "send_mean_s", "send_max_s", "send_slow_calls",
+           "read_mean_s", "read_max_s", "read_slow_calls"]
 
 
 def rate(times, values, window):
@@ -104,6 +122,20 @@ def stop_metrics(times, tool, elbow, stop_time):
             "sample_gap_max_s": np.diff(times).max()}
 
 
+def position_metrics(touched):
+    """Compare the tool positions calculated at the crosses with the printed sheet. `touched` maps every name in
+    TARGETS_MM to its calculated tool position (m). One row per pair of crosses, and one for the table height."""
+    rows = []
+    for a, b in itertools.combinations(TARGETS_MM, 2):
+        printed = math.dist(TARGETS_MM[a], TARGETS_MM[b]) / 1000
+        calculated = float(np.linalg.norm(touched[a][:2] - touched[b][:2]))
+        rows.append({"name": f"{a}-{b}", "printed_m": printed, "calculated_m": calculated,
+                     "distance_error_m": abs(calculated - printed)})
+    heights = [touched[name][2] for name in TARGETS_MM]
+    rows.append({"name": "table_height", "height_spread_m": float(max(heights) - min(heights))})
+    return rows
+
+
 class Rig:
     def __init__(self):
         cfg = load_robot_config()
@@ -125,6 +157,10 @@ class Rig:
         action = {f"{k}.pos": v for k, v in self.kin.q_to_robot(self.q_cmd).items()}
         action[f"{GRIPPER}.pos"] = float(self.gripper)
         self.robot.send_action(action)
+
+    def release(self):
+        """Torque off, so the arm can be moved by hand. It stays limp until the end."""
+        self.robot.bus.disable_torque()
 
     def sample(self, phase):
         obs = self.read()
@@ -203,6 +239,17 @@ def measure_stop(rig, move, speed):
     return {"stop_time": f"{stop_time:.6f}", **stop_metrics(times, tool, elbow, stop_time)}
 
 
+def measure_position(rig, run, runs):
+    """One round of the position test: the jaw tips touch every cross, each is recorded for POSITION_HOLD_TIME."""
+    rig.samples = []
+    for name in TARGETS_MM:
+        input(f"run {run + 1} of {runs}: hold the closed jaw tips on the {name} cross, then press Enter")
+        rig.hold(POSITION_HOLD_TIME, name)
+    _, _, tool, _ = rig.arrays()
+    phases = np.array([s[1] for s in rig.samples])
+    return position_metrics({name: tool[phases == name].mean(axis=0) for name in TARGETS_MM})
+
+
 def measure_bus(rig, seconds):
     calls = []
     for tick in range(int(seconds / SEND_PERIOD)):
@@ -232,22 +279,35 @@ def write_rows(path, rows):
         w.writerows(rows)
 
 
-def report(summary, keys):
-    """Mean and worst case of each metric, per test, name and speed."""
+def results(summary, keys):
+    """Mean and worst case of each metric, per test, name and speed: one row per metric."""
     groups = {}
     for row in summary:
         groups.setdefault((row["test"], row["name"], row["speed"]), []).append(row)
+    out = []
     for (test, name, speed), rows in groups.items():
-        print(f"\n{test} {name}" + (f" at max_speed {speed}" if speed else "") + f" ({len(rows)} runs)")
         for key in keys:
             values = [r[key] for r in rows if key in r]
             if values:
-                print(f"  {key:28s} mean {np.mean(values):8.4f}   max {np.max(values):8.4f}")
+                out.append({"test": test, "name": name, "speed": speed, "metric": key, "runs": len(values),
+                            "mean": round(float(np.mean(values)), 5), "worst": round(float(np.max(values)), 5)})
+    return out
+
+
+def report(rows):
+    group = None
+    for row in rows:
+        if (row["test"], row["name"], row["speed"]) != group:
+            group = (row["test"], row["name"], row["speed"])
+            speed = f" at max_speed {row['speed']}" if row["speed"] else ""
+            print(f"\n{row['test']} {row['name']}{speed} ({row['runs']} runs)")
+        print(f"  {row['metric']:28s} mean {row['mean']:8.4f}   max {row['worst']:8.4f}")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Measure the real arm's latency, speed and stopping behaviour")
-    parser.add_argument("--tests", nargs="+", choices=["latency", "stop", "bus"], default=["latency", "stop"])
+    parser = argparse.ArgumentParser(description="Measure the real arm's latency, speed, stopping and position error")
+    parser.add_argument("--tests", nargs="+", choices=["latency", "stop", "bus", "position"],
+                        default=["latency", "stop"])
     parser.add_argument("--moves", nargs="+", choices=list(MOVES), default=list(MOVES))
     parser.add_argument("--speeds", type=float, nargs="+", default=[0.10, 0.175, 0.25],
                         help="max_speed of the goal in m/s, the task node uses 0.25")
@@ -282,6 +342,13 @@ def main():
             metrics, calls = measure_bus(rig, args.seconds)
             summary.append({**tags, **metrics})
             raw += [{**tags, "time": f"{t:.6f}", "phase": kind, "duration_s": round(d, 6)} for t, kind, d in calls]
+        if "position" in args.tests:
+            input("Position test: hold the arm, it goes limp when you press Enter")
+            rig.release()
+            for run in range(args.runs):
+                tags = {"test": "position", "name": "crosses", "speed": "", "run": run}
+                summary += [{**tags, **row} for row in measure_position(rig, run, args.runs)]
+                raw += rig.raw_rows(tags)
     finally:
         if raw:
             write_rows(out / "raw.csv", raw)
@@ -289,10 +356,10 @@ def main():
             print(f"\nwrote {out}")
         input("Hold the arm, then press Enter to release it")
         rig.robot.disconnect()
-    report(summary, ["latency_s", "rest_error_deg", "tool_speed_at_stop", "tool_speed_max", "elbow_speed_max",
-                     "tool_accel_max", "stopping_time_s", "tool_stopping_distance_m", "elbow_stopping_distance_m",
-                     "sample_period_s", "sample_gap_max_s", "send_mean_s", "send_max_s", "send_slow_calls",
-                     "read_mean_s", "read_max_s", "read_slow_calls"])
+    rows = results(summary, METRICS)
+    write_rows(out / "results.csv", rows)
+    report(rows)
+    print(f"\nresults: {out / 'results.csv'}")
 
 
 if __name__ == "__main__":
