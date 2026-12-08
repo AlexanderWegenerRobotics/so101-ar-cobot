@@ -110,3 +110,17 @@ profiles:
     nodes:
       - node: supervisor.camera_guard:CameraGuard
         params: {camera: opencv, slow_size: 0.12, stop_size: 0.25, clear_time: 0.5, width: 1920, height: 1080}
+
+
+  sim_apriltag:     # sim, objects from AprilTag detection on the rendered table camera (not ground truth), robot sorts
+                    # alone with the pass-through supervisor
+    sim: {viewer: true}
+    nodes:
+      - node: perception.node:ObjectPublisher
+        params: {source: apriltag, camera: sim}
+      - node: supervisor.passthrough:PassThroughSupervisor
+      - node: controls.node:ArmController
+        params: {gripper_speed: 300, gripper_settle: 0.25}
+      - node: hardware.workspace:WorkspacePublisher
+      - node: task.node:TaskManager
+        params: {autostart: true, alpha: 1.0, speed: 0.15, handover_speed: 0.15}
