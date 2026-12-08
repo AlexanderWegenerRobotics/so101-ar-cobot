@@ -17,7 +17,8 @@ from sim.handover.standin import handover_point
 # The arm and supervisor numbers the handover scenarios were designed with (the placeholders in
 # config/supervisor.yaml before the real arm was measured on Dec 7 and 8). The tests below check the handover logic,
 # so they keep these; `python -m sim.handover.run` uses the measured values from the config.
-DESIGN_VALUES = {"supervisor.params.latency": 0.05, "supervisor.params.arm_speed": 0.5,
+DESIGN_VALUES = {"task.params.speed": 0.25, "task.params.handover_speed": 0.15,
+                 "supervisor.params.latency": 0.05, "supervisor.params.arm_speed": 0.5,
                  "supervisor.params.stop_time": 0.10, "supervisor.params.ssm.command_latency": 0.03,
                  "supervisor.params.ssm.stopping_time": 0.10, "supervisor.params.ssm.stopping_distance": 0.025,
                  "supervisor.params.ssm.robot_position_uncertainty": 0.01, "arm.command_latency": 0.03,
