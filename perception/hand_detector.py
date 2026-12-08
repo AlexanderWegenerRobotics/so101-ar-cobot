@@ -10,7 +10,8 @@ the repo, download it once into models/:
 
 A hand's size is the distance from the wrist to the middle finger knuckle (landmarks 0 and 9) as a fraction of the
 image height. A hand looks bigger the closer it is, so the guard uses the size in place of a distance (one camera
-can't measure depth).
+can't measure depth). The live check and the guard open the camera the same way (make_hand_camera): at another image
+size the camera may crop differently, and the same hand would give another size.
 """
 import math
 import time
@@ -24,6 +25,16 @@ MODEL = ROOT / "models" / "hand_landmarker.task"
 WRIST = 0
 MIDDLE_KNUCKLE = 9
 DETECT_WIDTH = 640    # px, frames are scaled down to this width first: faster, and a hand stays large enough
+CAMERA_WIDTH = 640    # px, camera image size for the guard and the live check (full HD only costs time)
+CAMERA_HEIGHT = 480
+
+
+def make_hand_camera(width=CAMERA_WIDTH, height=CAMERA_HEIGHT, backend="opencv"):
+    """The camera from config/camera.yaml at the size the hand sizes were picked at."""
+    from hardware import load_camera_config, make_camera
+    cfg = load_camera_config()
+    cfg["opencv"] = {**cfg["opencv"], "width": width, "height": height}
+    return make_camera(backend, cfg)
 
 
 class HandDetector:
@@ -56,8 +67,7 @@ class HandDetector:
 
 
 def main():
-    from hardware import make_camera
-    camera = make_camera("opencv")
+    camera = make_hand_camera()
     camera.connect()
     detector = HandDetector()
     print("show your hand to the camera at different distances, Ctrl+C to stop")
