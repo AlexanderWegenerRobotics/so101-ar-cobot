@@ -120,12 +120,13 @@ def protective_distance_accel(hand_speed, arm_speed, t_react, age, ssm, z_d, arm
     """S_p with the hand's acceleration bounded instead of its measured speed held (ssm.hand_accel_max > 0).
 
     tau = age + T_r + T_s is the time from the hand measurement to the arm standing still. The hand's reach over tau
-    is reach(v_h + hand_speed_error, tau, hand_accel_max, hand_speed_max), at most hand_speed_max * tau; the hand
+    is reach(v_h + hand_speed_error, tau, hand_accel_max, v_cap) with v_cap = max(hand_speed_max, that speed): a hand
+    measured faster than hand_speed_max keeps its measured speed instead of being clamped down to the cap; the hand
     position is already extrapolated by v_h * age, so that part is taken off. The arm speed is measured arm_age ago
     and the arm pose is that state's: its reach over arm_age + T_r at ssm.arm_accel up to arm_speed_max, then S_s."""
     tau = age + t_react + ssm.stopping_time
     v_h = hand_speed + ssm.hand_speed_error
-    human = max(reach(v_h, tau, ssm.hand_accel_max, ssm.hand_speed_max) - hand_speed * age, 0.0)
+    human = max(reach(v_h, tau, ssm.hand_accel_max, max(ssm.hand_speed_max, v_h)) - hand_speed * age, 0.0)
     robot = reach(arm_speed, arm_age + t_react, ssm.arm_accel, arm_speed_max)
     c = ssm.intrusion_distance if intrusion is None else intrusion
     return human + robot + ssm.stopping_distance + c + z_d + ssm.robot_position_uncertainty
