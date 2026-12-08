@@ -343,3 +343,43 @@ def test_grasp_rule_in_stacking():
     world.tool = np.array([0.25, 0.0, 0.03])
     g2 = Grasper(world, "right", rule="stacking")
     assert g2.zone is not None and not g2.allowed("table")
+
+
+def test_stack_state_has_the_zone_and_the_robot_pick_ring(tmp_path, monkeypatch):
+    n = make_node(tmp_path, monkeypatch)
+    pump(n, objects({t: list(p) for t, p in CUBES.items()}), hand())
+    stack = n.pub.of(Topic.TASK_STATE)[-1].stack
+    cfg = load_stacking_config()
+    assert stack["zone"] == [cfg.zone.x[0], cfg.zone.x[1], cfg.zone.y[0], cfg.zone.y[1]]
+    assert np.allclose(stack["pick"]["axis"], n.pan_axis, atol=1e-4)
+    assert 0 < stack["pick"]["r_min"] < stack["pick"]["r_max"] < np.hypot(cfg.zone.x[0], cfg.zone.y[0])
+
+
+def test_switching_to_stacking_and_back_resets_the_cubes_for_that_scenario(tmp_path, monkeypatch):
+    n = make_node(tmp_path, monkeypatch)
+    n.scenario = "sorting"
+    n.mode = "paused"
+    pos = {t: list(p) for t, p in CUBES.items()}
+    pump(n, objects(pos), hand())
+    for name, mode in (("stacking", "near"), ("sorting", None)):
+        pump(n, objects(pos), (Topic.OPERATOR_COMMAND, node_mod.OperatorCommand(kind="set_scenario", mode=name)))
+        assert n.scenario == name and n.mode == "resetting"
+        assert n.pub.of(Topic.ARM_GOAL)[-1].kind == "home"
+        reply(n)
+        cmd = [c for c in n.pub.of(Topic.OPERATOR_COMMAND) if c.kind == "reset_world"][-1]
+        assert cmd.mode == mode
+        n.reset_world_at = time.time() - 2.0
+        pump(n, objects(pos))
+        assert n.mode == "paused" and n.trial_pending
+
+
+def test_near_layout_keeps_every_cube_in_the_spawn_ring():
+    from sim.scene_builder import build, load_config, sample_layout
+    cfg = load_config()
+    _, _, manifest = build(cfg)
+    assert any(c["far"] for c in manifest["cubes"])
+    r_max = cfg["cubes"]["spawn"]["radius"][1]
+    far = sample_layout(cfg, manifest, 3)
+    near = sample_layout(cfg, manifest, 3, far=False)
+    assert any(np.hypot(*far[c["name"]][:2]) > r_max + 1e-6 for c in manifest["cubes"])
+    assert all(np.hypot(*near[c["name"]][:2]) <= r_max + 1e-6 for c in manifest["cubes"])

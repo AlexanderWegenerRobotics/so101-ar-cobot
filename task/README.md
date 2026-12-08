@@ -4,8 +4,8 @@ Shares the sorting work between robot and human, runs the robot's part, and tell
 
 ```
 mjpython launch.py dev_viewer     # sim + controller + task node + a sim human that does its part of the plan
-mjpython launch.py vr             # with the Quest: the task node waits for Go on the wrist menu
-mjpython launch.py vr_stacking    # stacking scene (6 cubes in reach), scenario stacking, waits for Go
+mjpython launch.py vr             # with the Quest: the task node waits for Go on the wrist menu; the scenario
+                                  # button switches between sorting and stacking
 ```
 
 | File | What |
@@ -131,7 +131,11 @@ is cleared and the robot puts the cube into its bin like in sorting. Losing the 
 attempt. Pause stops the arm and resumes the same phase toward the same locked point. A handed over cube is `done`
 and no longer tracked.
 
-**Stacking** (robot fetches, human stacks; config/stacking.yaml, scene `config/scene_stacking.yaml`). The cubes lie
+**Stacking** (robot fetches, human stacks; config/stacking.yaml). It replaced the handover scenario on the headset's
+scenario button and runs in the normal scene: switching to it (or back to sorting) drives the arm home and resets the
+cubes, in stacking with every cube inside the spawn ring (`reset_world` `mode: near`), and the robot leaves the
+heavy cubes where they are (on the real table they are put away). The sim study uses
+`config/scene_stacking.yaml` (6 standard cubes only). The cubes lie
 in the robot's workspace, the pyramid (`layers` [3, 2, 1]) is built in the stacking `zone`, outside the arm's reach
 (x 0.41 to 0.50, y 0.28 to 0.42: its nearest corner is 0.47 m from the pan axis, the reach map says 0.44 m). The
 operator never takes a cube from the workspace (study rule; in VR the sim grasp only allows the open gripper and the
@@ -216,7 +220,7 @@ python -m task.summarize --all logs/runs/20261202_180000
 | `start`, `pause` | | auto mode on / off (pause stops the arm, resume restarts the current step) |
 | `set_mode` | `mode` | `auto`, `paused`, `teleop` (forwards `operator/teleop` as stream goals) |
 | `assign` | `tag_id`, `owner` | lock a cube to `robot` or `human` (null clears), whole plan is recomputed |
-| `set_scenario` | `mode` | `sorting` or `handover` (see Scenarios) |
+| `set_scenario` | `mode` | `sorting`, `handover` or `stacking` (see Scenarios); to or from `stacking` also resets the scene |
 | `select_object` | `tag_id` | robot does this cube next: it becomes the starting point of a new plan (the robot's first pick in the DP: whenever the robot is free and this cube is open, it is the only job the robot may take). It is also locked to the robot, so the planner never hands it back to you, whatever the mix (before Dec 8 it wasn't, and in fast mode the plan gave it straight back to the human). Only if the robot can't do it (failed `max_failures` times, out of reach, tilted) does it go back to the planner. Everything else is planned from scratch with the normal rules and the human budget of the current mix: cubes the robot had before can move to you. If the robot is only reaching for another cube it switches now; if it holds one it places that first. Only one cube can be "next" |
 | `cancel` | | clear all operator locks; in handover also the requests that are not in progress yet |
 | `set_alpha` | `value` | move along the trade-off, whole plan is recomputed |

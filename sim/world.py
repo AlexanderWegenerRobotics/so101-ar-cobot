@@ -80,12 +80,15 @@ class SimWorld:
             elif delay < -0.1:
                 next_t = time.perf_counter()
 
-    def reset(self, layout_seed=None):
-        """Back to the start keyframe. With layout_seed, the cubes get a new random layout (same seed, same layout)."""
+    def reset(self, layout_seed=None, far=True):
+        """Back to the start keyframe. With layout_seed, the cubes get a new random layout (same seed, same layout).
+        far False: no cube in the out-of-reach ring (stacking), layout 0 if no seed is given."""
         layout = None
+        if not far and layout_seed is None:
+            layout_seed = 0
         if layout_seed is not None:
             from sim.scene_builder import sample_layout
-            layout = sample_layout(self.scene_cfg, self.manifest, int(layout_seed))
+            layout = sample_layout(self.scene_cfg, self.manifest, int(layout_seed), far=far)
         with self.lock:
             self._grasps.clear()
             mujoco.mj_resetDataKeyframe(self.model, self.data, self.model.key("home").id)

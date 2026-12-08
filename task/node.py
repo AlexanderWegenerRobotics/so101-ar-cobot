@@ -869,12 +869,15 @@ class TaskManager(Node):
         self.handover.clear()
         self._finish_trial(False)
         self.trials.next_trial()
+        relayout = STACKING in (name, self.scenario)
         self.scenario = name
         if name == STACKING:
             self._reset_stack()
         self.trial_pending = True
         self._say(f"scenario {name}")
         self.dirty = f"scenario {name}"
+        if relayout:
+            self._start_reset()
 
     def _finish_trial(self, completed):
         if completed:
@@ -911,6 +914,13 @@ class TaskManager(Node):
         for tr in self.tracks.values():
             tr.outcome = None
             tr.exit = ExitWatch(self.stacking_cfg.gone_time)
+
+    def _stack_state(self):
+        zone = self.stacking_cfg.zone
+        return {**self.pyramid.state(self.cube_size, self.stacking_cfg.yaw_deg, self.stack_finished),
+                "zone": [float(zone.x[0]), float(zone.x[1]), float(zone.y[0]), float(zone.y[1])],
+                "pick": {"axis": [round(float(v), 4) for v in self.pan_axis],
+                         "r_min": round(float(self.min_reach), 3), "r_max": round(float(self.max_reach), 3)}}
 
     def _stack_outcome(self, tag, outcome):
         tr = self.tracks[tag]
@@ -1147,7 +1157,8 @@ class TaskManager(Node):
         if status != "succeeded":
             self.log.warning(f"arm did not reach home ({status} {reason}), resetting anyway")
         self.reset_goal = None
-        self.publish(Topic.OPERATOR_COMMAND, OperatorCommand(kind="reset_world", value=self.layout_seed))
+        self.publish(Topic.OPERATOR_COMMAND, OperatorCommand(kind="reset_world", value=self.layout_seed,
+                                                            mode="near" if self.scenario == STACKING else None))
         self.trials.layout = self.layout_seed
         self.reset_world_at = time.time()
 
@@ -1357,5 +1368,4 @@ class TaskManager(Node):
             plan=plan, message=self.message,
             human_route=[[round(float(p[0]), 3), round(float(p[1]), 3)] for p in route], trial=self.trials.trial,
             trial_stats=self.trials.snapshot(), scenario=self.scenario,
-            stack=self.pyramid.state(self.cube_size, self.stacking_cfg.yaw_deg, self.stack_finished)
-            if self.scenario == STACKING else {}))
+            stack=self._stack_state() if self.scenario == STACKING else {}))

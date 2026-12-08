@@ -48,9 +48,10 @@ you place the table somewhere else, the panel moves with it. To move it, pinch t
 turns to face you while you hold it and stays where you let go.
 
 - top: run state (`RUNNING`, `PAUSED`, `RESETTING`, `DONE`, `OFFLINE`), trial number, elapsed time
-- scenario button next to the run state: shows `SORTING` or `HANDOVER` (`TaskState.scenario`); pressing it sends
-  `operator/command` `set_scenario` with the other one. The task node refuses the switch while the arm holds a cube.
-  In `HANDOVER`, point at a cube to have the robot bring it to your hand
+- scenario button next to the run state: shows `SORTING` or `STACKING` (`TaskState.scenario`); pressing it sends
+  `operator/command` `set_scenario` with the other one, and the task node resets the cubes for that scenario. The
+  task node refuses the switch while the arm holds a cube. In `STACKING` the table shows the split: an orange
+  outline `YOU BUILD HERE` (the stacking zone) and a blue ring `ROBOT PICKS HERE` (where the robot fetches the cubes)
 - progress bar: cubes sorted, estimated time left, layout
 - `ROBOT` / `YOU`: cubes each of you sorted in this trial, and how many are still planned for each
 - `WHO DOES WHAT`: `FAST` (finish as fast as possible, you do most), `EVEN`, `ROBOT MAX` (you only do what the

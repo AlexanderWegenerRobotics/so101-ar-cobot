@@ -110,7 +110,9 @@ stacking. The deactivating goal (`active: false`) repeats both.
 **`TaskState.stack`** (Task 9): `{}` outside stacking, else `slots` (`[[x, y, z], ...]` cube centers in the base
 frame, bottom layer first, each layer along the stack's y axis), `layers` (e.g. `[3, 2, 1]`), `size` (cube edge, m),
 `yaw_deg` (stack frame), `filled` (slots counted as placed; they fill in index order), `next_slot` (index of the next
-slot, `null` when the pyramid is complete) and `done` (the trial is over).
+slot, `null` when the pyramid is complete), `done` (the trial is over), `zone` (`[x0, x1, y0, y1]`, the stacking
+zone on the table) and `pick` (`axis` `[x, y]`, `r_min`, `r_max`: the ring around the pan axis the robot picks from).
+The operator command `reset_world` takes `mode: near` in stacking (no cube in the out-of-reach ring).
 
 ## Supervisor modes
 

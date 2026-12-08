@@ -15,6 +15,8 @@ class SimControl(Node):
         for _, cmd in self.sub.drain():
             if cmd.kind == "reset_world":
                 seed = int(cmd.value) if cmd.value is not None else None
-                self.world.reset(layout_seed=seed)
+                near = cmd.mode == "near"
+                self.world.reset(layout_seed=seed, far=not near)
                 self.log.info("cubes and arm reset, " + (f"layout {seed}" if seed is not None else "default layout")
+                              + (", every cube in the robot's reach" if near else "")
                               + " (the task node moved the arm home first)")

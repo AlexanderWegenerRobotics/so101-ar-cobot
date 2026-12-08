@@ -311,15 +311,16 @@ class SceneBuilder:
             }
 
 
-def sample_layout(cfg, manifest, seed):
+def sample_layout(cfg, manifest, seed, far=True):
     """New random cube positions with the same rules as the scene build (spawn ring, out-of-reach cubes in the far
-    ring, spacing, base plate and bins kept clear). Returns {cube name: (x, y, yaw)}."""
+    ring, spacing, base plate and bins kept clear). far False puts the out-of-reach cubes in the normal spawn ring too
+    (stacking: the robot fetches every cube). Returns {cube name: (x, y, yaw)}."""
     rng = np.random.default_rng(seed)
     spawn = cfg["cubes"]["spawn"]
     footprints = [(np.array(f[:2]), f[2]) for f in manifest["static_footprints"]]
     out = {}
     for cube in sorted(manifest["cubes"], key=lambda c: -c["size"]):
-        region = (spawn.get("far") or spawn) if cube.get("far") else spawn
+        region = (spawn.get("far") or spawn) if far and cube.get("far") else spawn
         r_min, r_max = region["radius"]
         a_min, a_max = np.radians(region["angle_deg"])
         radius = cube["size"] / 2 * math.sqrt(2)

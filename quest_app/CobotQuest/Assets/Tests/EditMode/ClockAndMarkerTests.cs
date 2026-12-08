@@ -155,13 +155,13 @@ namespace Cobot.Tests
     public class ScenarioSwitchTests
     {
         [Test]
-        public void CyclesSortingHandoverStacking()
+        public void SwitchesBetweenSortingAndStacking()
         {
-            Assert.AreEqual("handover", ScenarioSwitch.Next("sorting"));
-            Assert.AreEqual("stacking", ScenarioSwitch.Next("handover"));
+            Assert.AreEqual("stacking", ScenarioSwitch.Next("sorting"));
             Assert.AreEqual("sorting", ScenarioSwitch.Next("stacking"));
-            Assert.AreEqual("handover", ScenarioSwitch.Next(null));
-            Assert.AreEqual("handover", ScenarioSwitch.Next("something_new"));
+            Assert.AreEqual("sorting", ScenarioSwitch.Next("handover"));
+            Assert.AreEqual("stacking", ScenarioSwitch.Next(null));
+            Assert.AreEqual("stacking", ScenarioSwitch.Next("something_new"));
             Assert.AreEqual("SORTING", ScenarioSwitch.Label(null));
             Assert.AreEqual("HANDOVER", ScenarioSwitch.Label("handover"));
             Assert.AreEqual("STACKING", ScenarioSwitch.Label("stacking"));
