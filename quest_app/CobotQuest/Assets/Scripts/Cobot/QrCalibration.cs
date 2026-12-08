@@ -41,6 +41,9 @@ namespace Cobot
         readonly HashSet<System.Guid> enabling = new();
         TextMesh label;
         string status = "QR: starting";
+        string lastStatus;
+        string found = "no codes found";
+        float lockedAt = -1f;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Install()
@@ -89,11 +92,19 @@ namespace Cobot
                 }
             }
 
-            if (label != null)
+            if (status != lastStatus)
             {
-                label.text = status;
-                if (cam != null)
-                    label.transform.rotation = Quaternion.LookRotation(label.transform.position - cam.transform.position);
+                lastStatus = status;
+                lockedAt = Locked ? Time.unscaledTime : -1f;
+                Debug.Log($"[QrCalibration] {status}");
+            }
+            if (label != null && cam != null)
+            {
+                var hide = Locked && Time.unscaledTime - lockedAt > 8f;
+                label.text = hide ? "" : status;
+                var head = cam.transform;
+                label.transform.SetPositionAndRotation(head.position + head.forward * 0.6f - head.up * 0.18f,
+                    Quaternion.LookRotation(head.forward, head.up));
             }
         }
 
@@ -150,12 +161,12 @@ namespace Cobot
         {
             fetching = true;
             nextFetch = Time.unscaledTime + FetchInterval;
-            var found = new List<OVRAnchor>();
-            var result = await tracker.FetchTrackablesAsync(found);
+            var fetched = new List<OVRAnchor>();
+            var result = await tracker.FetchTrackablesAsync(fetched);
             if (result.Success)
             {
                 trackables.Clear();
-                trackables.AddRange(found);
+                trackables.AddRange(fetched);
             }
             fetching = false;
         }
@@ -164,11 +175,16 @@ namespace Cobot
         {
             if (cam == null)
                 cam = Camera.main;
+            var payloads = new List<string>();
             foreach (var t in trackables)
             {
                 if (!t.TryGetComponent<OVRMarkerPayload>(out var payload) || !payload.IsEnabled)
+                {
+                    payloads.Add("?");
                     continue;
+                }
                 var text = payload.AsString();
+                payloads.Add(text);
                 if (IndexOf(text) < 0)
                     continue;
                 if (!t.TryGetComponent<OVRLocatable>(out var loc))
@@ -190,6 +206,7 @@ namespace Cobot
                 while (q.Count > Window)
                     q.Dequeue();
             }
+            found = payloads.Count == 0 ? "no codes found" : "found " + string.Join(", ", payloads);
         }
 
         async void EnableLocatable(OVRLocatable loc, System.Guid id)
@@ -219,7 +236,7 @@ namespace Cobot
             if (local.Count < MinMarkers)
             {
                 eligibleSince = -1f;
-                status = $"QR: scanning, have {seenText}";
+                status = $"QR: scanning, {found}";
                 return;
             }
             if (!QrFit.Solve(local.ToArray(), world.ToArray(), out var yaw, out var t, out var rms))
@@ -276,15 +293,13 @@ namespace Cobot
         void MakeLabel()
         {
             var go = new GameObject("QrStatus");
-            go.transform.SetParent(transform, false);
-            go.transform.localPosition = BaseFrame.ToUnity(0.0f, 0.0f, 0.30f);
             label = go.AddComponent<TextMesh>();
             label.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
             go.GetComponent<MeshRenderer>().sharedMaterial = label.font.material;
             label.characterSize = 0.0015f;
             label.fontSize = 60;
             label.anchor = TextAnchor.MiddleCenter;
-            label.color = Color.white;
+            label.color = new Color(0.4f, 1f, 1f);
         }
     }
 }
