@@ -5,20 +5,21 @@ rate_hz: 30
 arm_max_age: 0.2      # s, arm/state older than this means stop
 enabled: true         # false: only monitor and log, never slow the arm (baseline trials)
 
-# The stopping values below were measured at goal max_speed 0.10, so S and S_p only hold for goals up to that speed:
-# the task runs at speed 0.10 (config/launch.yaml, config/sim_handover.yaml). At 0.25 the worst cases were a 0.30 s
+# The stopping values below were measured at goal max_speed 0.15, so S and S_p only hold for goals up to that speed:
+# the task runs at speed 0.15 (config/launch.yaml, config/sim_handover.yaml). At 0.25 the worst cases were a 0.30 s
 # stopping time, 0.058 m stopping distance and 0.62 m/s, which made S 0.61 m, more than the arm's reach.
 
 # Separation distance S = v_h*(T_r + T_s) + v_r*T_r + v_r*T_s/2 + C, with T_r = latency + 1/rate_hz.
 # Stop below S, slow (speed_scale 0 to 1) between S and S + slow_buffer.
-# arm_speed and stop_time are measured on the real arm (python -m controls.measure, Dec 8, servo position gain 32,
-# goal max_speed 0.10, worst of 10 runs per move). latency is the hand tracking estimate plus the measured command
+# arm_speed and stop_time are measured on the real arm (python -m controls.measure --speeds 0.15, Dec 8, servo
+# position gain 32, worst of 10 runs per move). latency is the hand tracking estimate plus the measured command
 # latency.
 hand_speed: 0.5       # m/s, assumed max hand speed (ISO 13855 uses 2.0, which gives S around 0.5 m)
 latency: 0.21         # s, hand tracking + bus (0.05, estimate) + command sent to servos moving (0.16, measured)
-arm_speed: 0.30       # m/s, at speed_scale 1 (measured gripper peak at goal max_speed 0.10, pan sweep)
-stop_time: 0.14       # s, full speed to standstill (measured worst 0.067, pan); raised so arm_speed * stop_time / 2
-                      # covers the measured 0.021 m stopping distance
+arm_speed: 0.45       # m/s, at speed_scale 1 (measured gripper peak 0.40 at goal max_speed 0.15, 0.45 in a run
+                      # with a 23 ms sample gap)
+stop_time: 0.16       # s, full speed to standstill (measured 0.10, see ssm.stopping_time); raised so
+                      # arm_speed * stop_time / 2 covers the measured 0.034 m stopping distance
 margin: 0.075         # m, C: tracking error and finger size (5 cm) plus 2.5 cm so S passes the UPPAAL check
 tracking_error: 0.05  # m, how far a hand detection can be off; only the UPPAAL model uses it
 slow_buffer: 0.15     # m
@@ -45,11 +46,13 @@ ssm:
   far_distance: 0.5                 # m
   human_speed_min: 0.0              # m/s, lower clamp on the closing speed used in S_p (0: receding hand adds nothing)
   # Measured on the real arm with controls/measure.py (Dec 8, servo position gain 32, worst of 10 runs per move at
-  # goal max_speed 0.10, the task speed).
+  # goal max_speed 0.15, the task speed).
   command_latency: 0.16             # s, command sent to servos moving (worst 0.071) plus the longest motor bus
                                     # stall at the controller's rates (0.083 in 3 minutes, Dec 8)
-  stopping_time: 0.07               # s, T_s: stop to gripper within 5 mm of rest (worst 0.067 pan, 0.050 lift)
-  stopping_distance: 0.025          # m, S_s: gripper travel after the stop (worst 0.021 pan, elbow 0.006)
+  stopping_time: 0.10               # s, T_s: stop to gripper within 2 mm of its farthest point (worst 0.101 pan).
+                                    # After that it only springs back up to 5.4 mm, covered by
+                                    # robot_position_uncertainty (measure.py's 5 mm rule reads 0.26 s on that)
+  stopping_distance: 0.035          # m, S_s: gripper travel after the stop (worst 0.034 lift, elbow 0.011)
   intrusion_distance: 0.05          # m, C: finger reach beyond the tracked palm sphere
   human_position_uncertainty: 0.05  # m, Z_d in fallback (no usable covariance)
   robot_position_uncertainty: 0.02  # m, Z_r: gripper against its command at rest (measured, worst 0.018)
@@ -79,4 +82,4 @@ ssm:
   hand_speed_max: 0.5               # m/s, the hand never closes faster than this (with hand_accel_max), as hand_speed
   hand_speed_error: 0.1             # m/s, added to the measured closing speed (Kalman lag and noise)
   arm_accel: 3.0                    # m/s^2, max acceleration of any arm point toward a hand (measured gripper peak
-                                    # 1.4 m/s^2 at goal max_speed 0.10)
+                                    # 1.5 m/s^2 at goal max_speed 0.15, 3.7 in a run with a 50 ms sample gap)
