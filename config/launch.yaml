@@ -63,7 +63,51 @@ profiles:
       - node: sim.control:SimControl
       - node: interfaces.quest_bridge:QuestBridge
 
+  real_arm:   # the real SO-101 alone: controller and pass-through supervisor (NO safety checks), no camera, no Quest
+    nodes:
+      - node: supervisor.passthrough:PassThroughSupervisor
+      - node: controls.node:ArmController
+        params: {backend: real, gripper_speed: 300, gripper_settle: 0.25}
+
+  real_safe:   # the real SO-101 with the real supervisor, no camera, no Quest (no hand is ever seen)
+    nodes:
+      - node: supervisor.node:SafetySupervisor
+      - node: controls.node:ArmController
+        params: {backend: real, gripper_speed: 300, gripper_settle: 0.25}
+
+  real:   # real SO-101 with the camera on its gripper: AprilTag objects seen while the arm stands still, controller,
+          # pass-through supervisor (NO safety checks), no Quest
+    nodes:
+      - node: perception.node:WristObjectPublisher
+        params: {camera: opencv, image_path: logs/wrist_camera.png}
+      - node: supervisor.passthrough:PassThroughSupervisor
+      - node: controls.node:ArmController
+        params: {backend: real, gripper_speed: 300, gripper_settle: 0.25}
+
   measure:
     sim: {viewer: false}
     nodes:
       - node: controls.node:ArmController
+
+
+  sim_arm_camera:   # sim arm sorting on its own (viewer) with no supervisor in this launcher: the camera guard, started
+                    # next to it in the conda env cobot-cam (python launch.py camera_guard), decides its speed
+    sim: {viewer: true}
+    nodes:
+      - node: perception.node:ObjectPublisher
+      - node: controls.node:ArmController
+        params: {gripper_speed: 300, gripper_settle: 0.25}
+      - node: hardware.workspace:WorkspacePublisher
+      - node: task.node:TaskManager
+        params: {autostart: true, alpha: 1.0, speed: 0.25}
+
+  real_arm_camera:  # the real SO-101 controller with no supervisor in this launcher: the camera guard decides its speed
+    nodes:
+      - node: controls.node:ArmController
+        params: {backend: real, gripper_speed: 300, gripper_settle: 0.25}
+
+  camera_guard:     # the camera safety guard alone, in the conda env cobot-cam, next to sim_arm_camera or real_arm_camera
+    broker: false   # the other launcher runs the broker
+    nodes:
+      - node: supervisor.camera_guard:CameraGuard
+        params: {camera: opencv, slow_size: 0.12, stop_size: 0.25, clear_time: 0.5, width: 1920, height: 1080}

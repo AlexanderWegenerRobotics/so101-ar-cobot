@@ -139,7 +139,7 @@ def test_fallback_distance_follows_iso_13855_and_never_undercuts_fixed_s(cfg):
             + s.robot_position_uncertainty)
     far = max(s.human_speed_fallback_far * (t_r + s.stopping_time) + rest, s.far_distance)
     assert ssm_math.fallback_distance(0.2, 0.5, s, 0.1, 30.0) == pytest.approx(far)
-    assert ssm_math.fallback_distance(0.9, 0.5, s, 0.1, 30.0) == pytest.approx(0.9)
+    assert ssm_math.fallback_distance(far + 0.1, 0.5, s, 0.1, 30.0) == pytest.approx(far + 0.1)
     slow = load_ssm_config({"human_speed_fallback": 0.5})
     near = 0.5 * (t_r + s.stopping_time) + rest
     assert near < s.far_distance
@@ -231,9 +231,11 @@ def catch_up(legacy, trail=0.38, omega=60.0, seconds=1.6, accel=False):
 
 
 def test_catch_up_parallel_motion_does_not_stop_with_ssm():
-    legacy = catch_up(legacy=True)
+    # 0.44 m: inside the fixed S (0.42 m plus the link and finger radii), so the legacy rule stops; with the measured
+    # latency (Dec 8) SSM keeps full speed from about 0.44 m on (0.38 m was enough with the placeholders)
+    legacy = catch_up(legacy=True, trail=0.44)
     assert any(s.zone == "stop" for s in legacy)
-    states = catch_up(legacy=False)
+    states = catch_up(legacy=False, trail=0.44)
     assert all(s.mode == "normal" and not s.fallback for s in states)
     assert not any(s.stop for s in states)
     assert all(s.speed_scale > 0.8 for s in states)
@@ -263,7 +265,7 @@ def test_tracking_loss_falls_back_and_recovers():
 
 def test_tracking_loss_far_away_keeps_moving_in_fallback():
     rig = Rig(ssm={"lost_hand_model": "fallback"})
-    rig.hand = rig.tool() + np.array([0.9, 0.0, 0.2])
+    rig.hand = rig.tool() + np.array([rig.node.S_fallback + 0.3, 0.0, 0.2])
     rig.run(0.3)
     rig.hand_valid, rig.hand_tracked = False, False
     s = rig.tick()
@@ -403,7 +405,7 @@ def test_stale_latency_report_falls_back():
 def test_covariance_too_large_falls_back():
     global COV
     rig = Rig()
-    rig.hand = rig.tool() + np.array([0.9, 0.0, 0.2])
+    rig.hand = rig.tool() + np.array([rig.node.S_fallback + 0.3, 0.0, 0.2])
     rig.run(0.3)
     old, COV = COV, np.diag([0.2 ** 2] * 3 + [0.1] * 3).tolist()
     try:
