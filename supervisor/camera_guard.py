@@ -13,14 +13,19 @@ After a hand leaves the view the last decision holds for `clear_time`, so a hand
 detection doesn't restart the arm. It only sees what is in front of the camera: a test of the arm's reaction, not a
 replacement for the supervisor with the Quest hand tracking (supervisor/node.py).
 
+The camera runs at `width` x `height` (default 640 x 480 as in `python -m perception.hand_detector`, where the size
+thresholds are picked): a full HD stream costs enough time to delay the safety heartbeat past the controller's 0.2 s
+timeout now and then. A step slower than SLOW_STEP is logged.
+
 Runs in the conda env cobot-cam (MediaPipe) as its own launcher next to the arm's: `python launch.py camera_guard`.
 """
 import time
 
-from hardware import make_camera
 from interfaces.messages import ArmGoal, SafetyState, Topic
 from interfaces.node import Node
-from perception.hand_detector import HandDetector
+from perception.hand_detector import CAMERA_HEIGHT, CAMERA_WIDTH, HandDetector, make_hand_camera
+
+SLOW_STEP = 0.1   # s, half the controller's safety timeout
 
 
 class CameraGuard(Node):
@@ -32,7 +37,8 @@ class CameraGuard(Node):
         self.slow_size = float(self.params.get("slow_size", 0.10))
         self.stop_size = float(self.params.get("stop_size", 0.20))
         self.clear_time = float(self.params.get("clear_time", 0.5))
-        self.camera = make_camera(self.params.get("camera", "opencv"))
+        self.camera = make_hand_camera(self.params.get("width", CAMERA_WIDTH), self.params.get("height", CAMERA_HEIGHT),
+                                       self.params.get("camera", "opencv"))
         self.camera.connect()
         self.detector = HandDetector()
         self.decision = (1.0, "clear")
@@ -69,6 +75,9 @@ class CameraGuard(Node):
             self.decision = (1.0, "clear")
             reason = "no hand in view"
         self.report(*self.decision, reason)
+        took = time.time() - now
+        if took > SLOW_STEP:
+            self.log.warning(f"slow step: {took:.2f} s")
 
     def report(self, scale, zone, reason):
         if zone != self.zone:
