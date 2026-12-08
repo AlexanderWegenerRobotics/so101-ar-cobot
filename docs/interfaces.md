@@ -23,6 +23,10 @@ still holds. Controls never reads `handover/goal`. After the release the task se
 Task 5 also added: `TaskState.scenario` (`sorting` / `handover`, default `sorting`) and the operator command
 `set_scenario` (`mode: sorting / handover`). In `handover`, `select_object` (pointing) means "bring me this one".
 
+Task 9 added the scenario `stacking` (`set_scenario` `mode: stacking`): the robot fetches every cube by itself and
+hands it over, the human builds a pyramid in the stacking zone (config/stacking.yaml). New fields:
+`HandoverGoal.preview`, `HandoverGoal.ready` and `TaskState.stack` (below).
+
 ## New topics
 
 | Topic | Message | From → To | Rate |
@@ -96,7 +100,17 @@ the watchdog and the UPPAAL rules are unchanged.
 approaching), `fallback` (fixed worst case S in use), `hand_stamp` (`recv_stamp` of the hand data the decision used).
 
 **`HandoverGoal`**: `goal_id`, `target` (`ToolTarget`), `locked` (always true in the static handover), `active`
-(false clears the marker and ends the handover), `tag_id`, `side`, `stamp`. Computed once, never moved.
+(false clears the marker and ends the handover), `tag_id`, `side`, `preview`, `ready`, `stamp`. Computed once, never
+moved. `preview` (Task 9, stacking only): `true` the Quest shows GET READY with a ring at `ready` while the arm
+approaches (BACK OFF while the supervisor stops it), `false` it shows nothing until `monitored_stop` (REACH IN),
+`null` (sorting, handover) ARM MOVING as before. `ready` is the get-ready spot for the hand (base frame,
+`[x, y, z]`): the handover point moved `ready_standoff` away from the pan axis at the same height, `null` outside
+stacking. The deactivating goal (`active: false`) repeats both.
+
+**`TaskState.stack`** (Task 9): `{}` outside stacking, else `slots` (`[[x, y, z], ...]` cube centers in the base
+frame, bottom layer first, each layer along the stack's y axis), `layers` (e.g. `[3, 2, 1]`), `size` (cube edge, m),
+`yaw_deg` (stack frame), `filled` (slots counted as placed; they fill in index order), `next_slot` (index of the next
+slot, `null` when the pyramid is complete) and `done` (the trial is over).
 
 ## Supervisor modes
 
@@ -145,6 +159,7 @@ Implementation of the Kalman filter and the latency monitor: package `estimation
 | `config/hand_tracking.yaml` (`clock_sync`, `latency`, `kalman`, `validity`) | `load_hand_tracking_config()` | Tasks 2, 6 |
 | `config/supervisor.yaml` `ssm:` (ISO parameters, sigma factor, fallback speeds, standstill) | `load_ssm_config()` | Tasks 3, 6 |
 | `config/handover.yaml` (radius, dwell, horizon, reachable region) | `load_handover_config()` | Tasks 3, 5, 6 |
+| `config/stacking.yaml` (pyramid, zone, gone time, preview, ready standoff, handover from) | `load_stacking_config()` | Task 9 (task node, sim grasp rule) |
 
 The loaders reject unknown and missing keys; pass node params as `overrides`. The flat keys at the top of
 `supervisor.yaml` stay the fixed fallback S and the UPPAAL input. Stopping time, stopping distance, command latency
@@ -158,6 +173,7 @@ and tracking latency are placeholders until measured on hardware.
 | 2 Kalman / latency | `hand/state`, `latency`, `clock/request` | `hand`, `clock/reply`, `safety` |
 | 3 Supervisor | `safety` | `hand/state`, `hand`, `latency`, `handover/goal`, `arm/state`, `arm/goal` |
 | 5 Handover logic | `handover/goal`, `arm/goal` | `hand/state`, `safety`, `arm/status`, `operator/command` |
+| 9 Stacking | `handover/goal` (`preview`, `ready`), `task/state` (`stack`) | as Task 5, plus `objects` for done detection |
 | 6 Sim | `hand` (with the new fields, clock offset, jitter, loss), `clock/reply` from a simulated Quest | as needed |
 
 In sim there is no bridge: the simulated Quest stream fills `recv_stamp` and `pc_recv` itself, with the same meaning.

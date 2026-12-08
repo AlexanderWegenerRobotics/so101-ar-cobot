@@ -250,13 +250,18 @@ class ClockSyncReply:
 @dataclass
 class HandoverGoal:
     """Static handover point (topic `handover/goal`), computed once and locked. `active` false clears it
-    (handover finished or cancelled)."""
+    (handover finished or cancelled). `preview` (stacking study condition): true shows the point and a get-ready
+    ring at `ready` as soon as the goal is published, false shows nothing until the arm stands in monitored stop,
+    None (sorting, handover) keeps the marker as before (ARM MOVING while the arm approaches). `ready` is where the
+    hand may wait while the arm approaches (base frame), None outside stacking."""
     goal_id: str
     target: ToolTarget
     locked: bool = True
     active: bool = True
     tag_id: int | None = None
     side: str | None = None
+    preview: bool | None = None
+    ready: list | None = None
     stamp: float = field(default_factory=now)
 
 
@@ -295,6 +300,7 @@ class TaskState:
     trial: int = 0
     trial_stats: dict = field(default_factory=dict)
     scenario: str = "sorting"
+    stack: dict = field(default_factory=dict)
     stamp: float = field(default_factory=now)
 
 

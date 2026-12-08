@@ -143,13 +143,14 @@ class HandoverMachine:
     def needs_point(self):
         return self.phase == Phase.APPROACH and self.goal is None
 
-    def locate(self, target, t, side=None):
-        """Lock the handover point (once) and show it."""
+    def locate(self, target, t, side=None, preview=None, ready=None):
+        """Lock the handover point (once) and show it. `preview` and `ready` only in stacking (HandoverGoal)."""
         if not self.needs_point:
             return self.goal
         self._ids += 1
         self.goal = HandoverGoal(goal_id=f"handover-{self._ids}", target=target, locked=True, active=True,
-                                 tag_id=self.tag, side=side)
+                                 tag_id=self.tag, side=side, preview=preview,
+                                 ready=None if ready is None else [round(float(v), 4) for v in ready])
         self.located_at = t
         self.publish_goal(self.goal)
         return self.goal
@@ -263,7 +264,8 @@ class HandoverMachine:
     def _deactivate(self):
         if self.goal is not None and self.goal.active:
             self.goal = HandoverGoal(goal_id=self.goal.goal_id, target=self.goal.target, locked=True, active=False,
-                                     tag_id=self.goal.tag_id, side=self.goal.side)
+                                     tag_id=self.goal.tag_id, side=self.goal.side, preview=self.goal.preview,
+                                     ready=self.goal.ready)
             self.publish_goal(self.goal)
 
     def cancel(self, reason):

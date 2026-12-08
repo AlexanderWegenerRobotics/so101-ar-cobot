@@ -20,9 +20,25 @@ SSM_SPHERE_GROUP = 3
 TEXTURE_UP_DEG = 90.0
 
 
+def _merge(base, over):
+    out = dict(base)
+    for k, v in over.items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
 def load_config(path=DEFAULT_CONFIG):
+    """A scene file, or a variant: `extends: scene.yaml` (relative to the file) deep-merged with the variant's keys
+    (a key set to null removes that part, e.g. `far: null`)."""
+    path = Path(path)
+    if not path.is_absolute() and not path.exists():
+        path = ROOT / path
     with open(path) as f:
-        return yaml.safe_load(f)
+        cfg = yaml.safe_load(f)
+    base = cfg.pop("extends", None)
+    if base is not None:
+        cfg = _merge(load_config(path.parent / base), cfg)
+    return cfg
 
 
 def yaw_quat(yaw):

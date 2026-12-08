@@ -4,6 +4,8 @@ namespace Cobot
     {
         Hidden,
         ArmMoving,
+        GetReady,
+        BackOff,
         ReachIn,
         Hold,
         Releasing,
@@ -14,7 +16,11 @@ namespace Cobot
     /// <summary>
     /// Marker state from the latest HandoverGoal and SafetyState (docs/interfaces.md, "Supervisor modes"), and the
     /// text that tells the operator what to do.
-    ///   ArmMoving  goal active, mode normal or handover_approach (the arm is on its way)
+    ///   ArmMoving  goal active, mode normal or handover_approach (the arm is on its way), preview not set (sorting,
+    ///              handover scenarios)
+    ///   GetReady   stacking with preview true, mode normal or handover_approach: hand to the get-ready ring
+    ///   BackOff    the same, but the supervisor stops the arm (the waiting hand is too close)
+    ///   Hidden     also stacking with preview false (baseline) until the monitored stop: nothing before REACH IN
     ///   ReachIn    monitored_stop, no safety stop, no fingertip at the cube yet (release_progress 0)
     ///   Hold       monitored_stop, no safety stop, fingertips at the cube, dwell running (release_progress 0..1)
     ///   Releasing  release (the gripper opens)
@@ -35,7 +41,7 @@ namespace Cobot
         public const double TakenTime = 1.5;
 
         public static HandoverMarkerState Evaluate(bool goalActive, bool hasTarget, string mode, bool stop, double safetyAge,
-            double maxSafetyAge, double releaseProgress = 0.0, double modeAge = double.PositiveInfinity)
+            double maxSafetyAge, double releaseProgress = 0.0, double modeAge = double.PositiveInfinity, bool? preview = null)
         {
             if (!goalActive || !hasTarget)
                 return HandoverMarkerState.Hidden;
@@ -45,6 +51,10 @@ namespace Cobot
             {
                 case Normal:
                 case HandoverApproach:
+                    if (preview == false)
+                        return HandoverMarkerState.Hidden;
+                    if (preview == true)
+                        return stop ? HandoverMarkerState.BackOff : HandoverMarkerState.GetReady;
                     return HandoverMarkerState.ArmMoving;
                 case MonitoredStop:
                     if (stop)
@@ -65,6 +75,10 @@ namespace Cobot
             {
                 case HandoverMarkerState.ArmMoving:
                     return "ARM MOVING\nwait until it stops";
+                case HandoverMarkerState.GetReady:
+                    return "GET READY\nhand to the ring, the arm stops at the cube";
+                case HandoverMarkerState.BackOff:
+                    return "BACK OFF\nthe arm waits, move your hand back a bit";
                 case HandoverMarkerState.ReachIn:
                     return "REACH IN\nput your fingers at the cube\nthe gripper opens by itself, don't pull";
                 case HandoverMarkerState.Hold:
@@ -79,6 +93,10 @@ namespace Cobot
                     return "";
             }
         }
+
+        /// <summary>True while the get-ready ring is shown next to the cube marker.</summary>
+        public static bool ShowsReadyRing(HandoverMarkerState state) =>
+            state == HandoverMarkerState.GetReady || state == HandoverMarkerState.BackOff;
 
         /// <summary>Clamped dwell progress for the ring, 0 when the field is missing.</summary>
         public static double Progress(double? releaseProgress)

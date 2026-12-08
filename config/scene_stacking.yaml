@@ -1,0 +1,11 @@
+# Scene for the stacking scenario (Task 9): the sorting scene (scene.yaml) with 6 standard cubes, no heavy ones and
+# none out of the robot's reach, so the robot can fetch every cube. Bins stay (fallback after a cancelled handover).
+extends: scene.yaml
+
+cubes:
+  count: 6
+  types:
+    standard: {ratio: 1.0, size: 0.03, mass: 0.03}
+    heavy: {ratio: 0.0, size: 0.03, mass: 1.5}
+  spawn:
+    far: null

@@ -1,4 +1,4 @@
-"""Typed access to the shared config for hand tracking, speed and separation monitoring and the handover.
+"""Typed access to the shared config for hand tracking, speed and separation monitoring, the handover and stacking.
 
 Every key in the yaml files must exist as a field here and the other way round, so a typo fails loudly.
 `overrides` (for example node params) are merged on top, section by section.
@@ -125,6 +125,28 @@ class HandoverConfig:
     retreat_home: bool = False
 
 
+@dataclass(frozen=True)
+class StackingConfig:
+    layers: tuple
+    slot_gap: float
+    origin: tuple
+    yaw_deg: float
+    zone: Region
+    gone_time: float
+    unseen_time: float
+    preview: bool
+    ready_standoff: float
+    handover_from: str
+    fixed_point: tuple
+
+    def __post_init__(self):
+        if self.handover_from not in ("hand", "fixed"):
+            raise ValueError(f"stacking.handover_from must be hand or fixed, not {self.handover_from!r}")
+        layers = list(self.layers)
+        if not layers or any(n < 1 for n in layers) or any(b != a - 1 for a, b in zip(layers, layers[1:])):
+            raise ValueError(f"stacking.layers must shrink by one per layer, like [3, 2, 1], not {layers}")
+
+
 def _build(cls, data, where):
     names = {f.name: f for f in fields(cls)}
     unknown = set(data) - set(names)
@@ -163,3 +185,7 @@ def load_ssm_config(overrides=None):
 
 def load_handover_config(overrides=None):
     return _build(HandoverConfig, _merge(_load("handover.yaml"), overrides), "handover.yaml")
+
+
+def load_stacking_config(overrides=None):
+    return _build(StackingConfig, _merge(_load("stacking.yaml"), overrides), "stacking.yaml")

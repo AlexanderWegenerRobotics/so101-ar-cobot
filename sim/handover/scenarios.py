@@ -88,7 +88,7 @@ class Scenario:
         from sim.scene_builder import load_config
         from sim.world import SimWorld
         self.cfg = cfg
-        scene = load_config()
+        scene = load_config(cfg["scene"]) if cfg.get("scene") else load_config()
         if cfg.get("layout_seed") is not None:
             scene["seed"] = int(cfg["layout_seed"])
         self.world = SimWorld(scene, realtime=False, viewer=False)
@@ -135,6 +135,7 @@ class Scenario:
         self.metrics = MetricsCollector(h, self.driver, self.stream, load_ssm_config(), sup_yaml["link_radius"])
         self.task_state = h.subscriber([Topic.TASK_STATE, Topic.HANDOVER_GOAL])
         self.sorting_done_t = None
+        self.stacking_done_t = None
         self.handover_active = False
         self.handover_cleared_t = None
         self.task_row = None
@@ -150,17 +151,19 @@ class Scenario:
 
     def _end_check(self):
         for topic, msg in self.task_state.drain():
-            if topic == Topic.TASK_STATE and isinstance(msg, TaskState) and self.sorting_done_t is None:
-                if msg.objects and all(o.status == "done" for o in msg.objects):
+            if topic == Topic.TASK_STATE and isinstance(msg, TaskState):
+                if self.sorting_done_t is None and msg.objects and all(o.status == "done" for o in msg.objects):
                     self.sorting_done_t = self.h.now
+                if self.stacking_done_t is None and (msg.stack or {}).get("done"):
+                    self.stacking_done_t = self.h.now
             elif topic == Topic.HANDOVER_GOAL:
                 if msg.active:
                     self.handover_active = True
                 elif self.handover_active and self.handover_cleared_t is None:
                     self.handover_cleared_t = self.h.now
         end = self.cfg["end"]
-        t_end = self.sorting_done_t if end == "sorting_done" else self.handover_cleared_t \
-            if end == "handover_done" else None
+        t_end = {"sorting_done": self.sorting_done_t, "handover_done": self.handover_cleared_t,
+                 "stacking_done": self.stacking_done_t}.get(end)
         if t_end is not None and self.task_row is None:
             self.task_row = self._task_row(True)
         return t_end is not None and self.h.now >= t_end + self.cfg.get("end_settle", 1.0)
@@ -187,6 +190,10 @@ class Scenario:
             done_t = self.sorting_done_t
             completed = done_t is not None
             reason = "all cubes sorted" if completed else "timeout"
+        elif end == "stacking_done":
+            done_t = self.stacking_done_t
+            completed = done_t is not None
+            reason = "pyramid done" if completed else "timeout"
         elif end == "handover_done":
             done_t = self.handover_cleared_t
             released = "released" in self.driver.events

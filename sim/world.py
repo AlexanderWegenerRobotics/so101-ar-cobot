@@ -12,9 +12,11 @@ BASE_SITE = "baseframe"
 
 
 class SimWorld:
-    def __init__(self, scene_cfg=None, robot_cfg=None, realtime=True, viewer=False):
+    def __init__(self, scene_cfg=None, robot_cfg=None, realtime=True, viewer=False, scene=None):
+        """scene: path of a scene file (config/scene.yaml by default, e.g. config/scene_stacking.yaml), used when
+        scene_cfg is not given."""
         from sim.scene_builder import load_config
-        self.scene_cfg = scene_cfg or load_config()
+        self.scene_cfg = scene_cfg or (load_config(scene) if scene else load_config())
         self.spec, self.model, self.manifest = build(self.scene_cfg, robot_cfg)
         write_manifest(self.manifest)
         self.data = home_data(self.model)

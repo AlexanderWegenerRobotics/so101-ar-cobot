@@ -9,6 +9,9 @@ namespace Cobot
     /// the cube, the gripper opens by itself), HOLD with a ring that fills with safety.release_progress, RELEASING,
     /// TAKEN for a moment after the retreat begins, WAIT in fallback, on a safety stop in monitored stop or on stale
     /// safety data. The ring radius is handover_radius (config/handover.yaml, fingertips).
+    /// Stacking (HandoverGoal.preview set): preview true shows GET READY with a second ring at HandoverGoal.ready
+    /// while the arm approaches (BACK OFF if the supervisor stops it), preview false hides everything until the
+    /// monitored stop (baseline). Also adds the StackGhost if the scene doesn't have one yet.
     /// </summary>
     public class HandoverMarker : MonoBehaviour
     {
@@ -34,6 +37,11 @@ namespace Cobot
         Material pointMat;
         Material lineMat;
         Transform head;
+        Transform readyRing;
+
+        bool? preview;
+        bool hasReady;
+        Vector3 ready;
 
         bool goalActive;
         bool hasTarget;
@@ -55,6 +63,8 @@ namespace Cobot
             if (Camera.main != null)
                 head = Camera.main.transform;
             Build();
+            if (GetComponent<StackGhost>() == null)
+                gameObject.AddComponent<StackGhost>();
             CobotBridge.Instance.Subscribe(Topics.HandoverGoal, OnGoal);
             CobotBridge.Instance.Subscribe(Topics.Safety, OnSafety);
         }
@@ -80,6 +90,11 @@ namespace Cobot
             hasTarget = pos != null && pos.Count >= 3;
             if (hasTarget)
                 target = BaseFrame.ToUnity(pos);
+            preview = msg["preview"]?.Type == JTokenType.Boolean ? (bool?)(bool)msg["preview"] : null;
+            var r = msg["ready"] as JArray;
+            hasReady = r != null && r.Count >= 3;
+            if (hasReady)
+                ready = BaseFrame.ToUnity(r);
         }
 
         void OnSafety(JObject msg)
@@ -117,6 +132,15 @@ namespace Cobot
                 var a = i / (float)RingSegments * Mathf.PI * 2f;
                 ring.SetPosition(i, new Vector3(Mathf.Cos(a) * handoverRadius, 0f, Mathf.Sin(a) * handoverRadius));
             }
+
+            var rr = MakeLine("ready_ring", RingSegments, true);
+            for (var i = 0; i < RingSegments; i++)
+            {
+                var a = i / (float)RingSegments * Mathf.PI * 2f;
+                rr.SetPosition(i, new Vector3(Mathf.Cos(a) * handoverRadius, 0f, Mathf.Sin(a) * handoverRadius));
+            }
+            rr.widthMultiplier = 0.006f;
+            readyRing = rr.transform;
 
             drop = MakeLine("drop", 2, false);
             drop.useWorldSpace = false;
@@ -158,7 +182,8 @@ namespace Cobot
             var age = Time.unscaledTime - safetyTime;
             var modeAge = modeTimer.Update(mode, Time.unscaledTime);
             var progress = HandoverMarkerLogic.Progress(releaseProgress);
-            State = HandoverMarkerLogic.Evaluate(goalActive, hasTarget, mode, stop, age, maxSafetyAge, progress, modeAge);
+            State = HandoverMarkerLogic.Evaluate(goalActive, hasTarget, mode, stop, age, maxSafetyAge, progress, modeAge,
+                preview);
             var visible = State != HandoverMarkerState.Hidden && anchor != null;
             if (root.gameObject.activeSelf != visible)
                 root.gameObject.SetActive(visible);
@@ -167,6 +192,10 @@ namespace Cobot
 
             root.localPosition = target;
             root.localRotation = Quaternion.identity;
+            var showReady = hasReady && HandoverMarkerLogic.ShowsReadyRing(State);
+            readyRing.gameObject.SetActive(showReady);
+            if (showReady)
+                readyRing.localPosition = ready - target;
             var tableY = -root.localPosition.y;
             drop.SetPosition(0, Vector3.zero);
             drop.SetPosition(1, new Vector3(0f, tableY, 0f));
@@ -176,8 +205,13 @@ namespace Cobot
             switch (State)
             {
                 case HandoverMarkerState.ArmMoving:
+                case HandoverMarkerState.GetReady:
                     color = movingColor;
                     pulse = 1f;
+                    break;
+                case HandoverMarkerState.BackOff:
+                    color = holdColor;
+                    pulse = Pulse(6f, 0.15f);
                     break;
                 case HandoverMarkerState.ReachIn:
                     color = safeColor;

@@ -155,13 +155,80 @@ namespace Cobot.Tests
     public class ScenarioSwitchTests
     {
         [Test]
-        public void TogglesBetweenSortingAndHandover()
+        public void CyclesSortingHandoverStacking()
         {
             Assert.AreEqual("handover", ScenarioSwitch.Next("sorting"));
-            Assert.AreEqual("sorting", ScenarioSwitch.Next("handover"));
+            Assert.AreEqual("stacking", ScenarioSwitch.Next("handover"));
+            Assert.AreEqual("sorting", ScenarioSwitch.Next("stacking"));
             Assert.AreEqual("handover", ScenarioSwitch.Next(null));
+            Assert.AreEqual("handover", ScenarioSwitch.Next("something_new"));
             Assert.AreEqual("SORTING", ScenarioSwitch.Label(null));
             Assert.AreEqual("HANDOVER", ScenarioSwitch.Label("handover"));
+            Assert.AreEqual("STACKING", ScenarioSwitch.Label("stacking"));
+        }
+    }
+
+    public class StackingMarkerTests
+    {
+        static HandoverMarkerState Eval(string mode, bool? preview, bool stop = false, bool active = true) =>
+            HandoverMarkerLogic.Evaluate(active, true, mode, stop, 0.05, 0.5, 0.0, double.PositiveInfinity, preview);
+
+        [Test]
+        public void PreviewShowsGetReadyWhileTheArmApproaches()
+        {
+            Assert.AreEqual(HandoverMarkerState.GetReady, Eval("normal", true));
+            Assert.AreEqual(HandoverMarkerState.GetReady, Eval("handover_approach", true));
+            Assert.AreEqual(HandoverMarkerState.BackOff, Eval("handover_approach", true, stop: true));
+            Assert.AreEqual(HandoverMarkerState.ReachIn, Eval("monitored_stop", true));
+            Assert.IsTrue(HandoverMarkerLogic.ShowsReadyRing(HandoverMarkerState.GetReady));
+            Assert.IsTrue(HandoverMarkerLogic.ShowsReadyRing(HandoverMarkerState.BackOff));
+            Assert.IsFalse(HandoverMarkerLogic.ShowsReadyRing(HandoverMarkerState.ReachIn));
+            StringAssert.StartsWith("GET READY", HandoverMarkerLogic.Label(HandoverMarkerState.GetReady));
+            StringAssert.Contains("ring", HandoverMarkerLogic.Label(HandoverMarkerState.GetReady));
+            StringAssert.StartsWith("BACK OFF", HandoverMarkerLogic.Label(HandoverMarkerState.BackOff));
+        }
+
+        [Test]
+        public void BaselineIsHiddenUntilTheMonitoredStop()
+        {
+            Assert.AreEqual(HandoverMarkerState.Hidden, Eval("normal", false));
+            Assert.AreEqual(HandoverMarkerState.Hidden, Eval("handover_approach", false));
+            Assert.AreEqual(HandoverMarkerState.Hidden, Eval("handover_approach", false, stop: true));
+            Assert.AreEqual(HandoverMarkerState.ReachIn, Eval("monitored_stop", false));
+            Assert.AreEqual(HandoverMarkerState.Releasing, Eval("release", false));
+            Assert.AreEqual(HandoverMarkerState.Wait, Eval("fallback", false));
+        }
+
+        [Test]
+        public void OtherScenariosKeepArmMoving()
+        {
+            Assert.AreEqual(HandoverMarkerState.ArmMoving, Eval("handover_approach", null));
+            Assert.AreEqual(HandoverMarkerState.ArmMoving, Eval("handover_approach", null, stop: true));
+        }
+    }
+
+    public class StackGhostLogicTests
+    {
+        [Test]
+        public void GhostAtTheNextSlotOutlinesAtTheFilledOnes()
+        {
+            var v = StackGhostLogic.Evaluate("stacking", 6, 2, 2, false);
+            Assert.IsTrue(v.Visible);
+            Assert.AreEqual(2, v.Next);
+            CollectionAssert.AreEqual(new[] { 0, 1 }, v.Filled);
+        }
+
+        [Test]
+        public void DoneShowsOnlyOutlinesAndOtherScenariosNothing()
+        {
+            var done = StackGhostLogic.Evaluate("stacking", 6, 6, null, true);
+            Assert.IsTrue(done.Visible);
+            Assert.AreEqual(-1, done.Next);
+            Assert.AreEqual(6, done.Filled.Count);
+            Assert.IsFalse(StackGhostLogic.Evaluate("sorting", 6, 2, 2, false).Visible);
+            Assert.IsFalse(StackGhostLogic.Evaluate("handover", 6, 2, 2, false).Visible);
+            Assert.IsFalse(StackGhostLogic.Evaluate("stacking", 0, 0, null, false).Visible);
+            Assert.AreEqual(-1, StackGhostLogic.Evaluate("stacking", 6, 2, 9, false).Next);
         }
     }
 

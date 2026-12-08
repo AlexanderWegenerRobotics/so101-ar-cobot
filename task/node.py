@@ -13,8 +13,16 @@ Scenarios: `sorting` (above) and `handover`. In handover the robot does nothing 
 handover point computed once from the predicted hand and locked, published as handover/goal, approach, monitored
 stop, release, retreat, all following the supervisor's mode. task/metrics.py logs both scenarios the same way.
 
+Scenario `stacking` (task/stacking.py): the cubes lie in the robot's workspace, the human builds a pyramid in the
+stacking zone out of the robot's reach, so the robot hands over every cube. Nobody points: the node keeps one request
+queued at a time, the next cube chosen by an exact search over the order of the remaining cubes (robot time), and
+runs it through the same handover flow. The next pick starts right after the retreat. A handed over cube counts as
+placed once it is in the stacking zone, out of the workspace or unseen for `gone_time`; a cube that leaves the
+workspace without a handover counts as human_took, a cancelled handover puts the cube into its bin (dropped). The
+handover goal carries `preview` and the get-ready spot `ready` (config/stacking.yaml).
+
 Operator commands (operator/command): start, pause, set_mode (auto, paused, teleop), set_scenario (mode sorting /
-handover), assign (tag_id, owner robot / human / null to clear), select_object (tag_id: robot does it next, or in
+handover / stacking), assign (tag_id, owner robot / human / null to clear), select_object (tag_id: robot does it next, or in
 handover brings it; in sorting the cube is also locked to the robot, so the planner never gives it back to the human,
 unless the robot can't do it, e.g. after max_failures), cancel (clear all operator assignments and waiting requests),
 set_alpha (value), replan.
@@ -25,7 +33,7 @@ import time
 
 import numpy as np
 
-from interfaces.config import load_handover_config
+from interfaces.config import load_handover_config, load_stacking_config
 from interfaces.messages import (ArmGoal, ObjectTask, OperatorCommand, TaskState, TeleopTarget, Topic, ToolTarget)
 from interfaces.node import Node
 from interfaces.transforms import quat_to_matrix
@@ -34,12 +42,16 @@ from task.handover import HOLD_REASONS, HandoverMachine, Phase, handover_point, 
 from task.metrics import RunMetrics
 from task.trials import TrialLog
 from task.objects import load_objects, target_bin
+from task.stacking import ExitWatch, Pyramid, best_order, pyramid_slots, ready_point, retreat_end
 
 GRIPPER_OPEN = 60.0
 GRIPPER_CLOSED = 0.0
 SORTING = "sorting"
 HANDOVER = "handover"
-SCENARIOS = (SORTING, HANDOVER)
+STACKING = "stacking"
+SCENARIOS = (SORTING, HANDOVER, STACKING)
+HANDOVER_FLOW = (HANDOVER, STACKING)
+MOVING_TOWARD = 0.2
 
 
 def cube_grasp(pos, quat, pan_axis):
@@ -69,6 +81,9 @@ class CubeTrack:
         self.in_bin_since = 0.0
         self.last_move = 0.0
         self.handed = False
+        self.last_seen = None
+        self.outcome = None
+        self.exit = None
 
 
 class RobotJob:
@@ -170,7 +185,34 @@ class TaskManager(Node):
                                         release_timeout=p.get("release_timeout", 20.0),
                                         gripper_open=p.get("handover_gripper_open", 90.0))
         self.metrics = RunMetrics(self.log, p.get("metrics_dir"))
+        self._setup_stacking(p)
         self.log.info(f"task manager up, scenario {self.scenario}, mode {self.mode}, alpha {self.allocator.cfg.alpha}")
+
+    def _setup_stacking(self, p):
+        cfg = self.stacking_cfg = load_stacking_config(p.get("stacking"))
+        sizes = [tr.cube.size for tr in self.tracks.values()]
+        self.cube_size = max(sizes) if sizes else 0.03
+        self.pyramid = Pyramid(pyramid_slots(cfg.layers, self.cube_size, cfg.slot_gap, cfg.origin, cfg.yaw_deg))
+        self.workspace_reach = self._reach_radius()
+        self.stack_order = ()
+        self.stack_override = None
+        self.last_handover_point = None
+        self.stack_finished = False
+        for tr in self.tracks.values():
+            tr.exit = ExitWatch(cfg.gone_time)
+
+    @staticmethod
+    def _reach_radius():
+        """Outer radius of the arm's reach low over the table (config/workspace.json, zone reach)."""
+        try:
+            from hardware.workspace import load_or_compute
+            return next(z for z in load_or_compute()["zones"] if z["name"] == "reach")["max_reach"]
+        except Exception:
+            return 0.44
+
+    @property
+    def handover_flow(self):
+        return self.scenario in HANDOVER_FLOW
 
     @staticmethod
     def _grasp_ring():
@@ -223,8 +265,11 @@ class TaskManager(Node):
     # ----- perception
 
     def _update_objects(self, msg):
+        now = time.time()
         for o in msg.objects:
             self.objects[o.tag_id] = o
+            if o.tag_id in self.tracks:
+                self.tracks[o.tag_id].last_seen = now
             if o.tag_id in self.bins:
                 self.bin_pos[o.tag_id] = np.asarray(o.pose.pos, float)
         for tag, tr in self.tracks.items():
@@ -251,6 +296,8 @@ class TaskManager(Node):
                     self.trials.done(tag, who)
                     self.metrics.cube_done(who)
                     self._event(f"tag {tag} in {tr.bin.name} ({who})")
+                    if self.scenario == STACKING:
+                        self._stack_outcome(tag, "dropped")
                 continue
             if tr.status == "done":
                 tr.status = "pending"
@@ -339,8 +386,10 @@ class TaskManager(Node):
                             lock=None if tr.lock == ROBOT and not ok else tr.lock, robot_first=tr.robot_first))
             tr.planned_pos = tr.pos.copy()
         self.reasons = reasons
-        if self.scenario == HANDOVER:
+        if self.handover_flow:
             self.plan = None
+            if self.scenario == STACKING:
+                self._plan_stack(why)
             self.changed = True
             return
         robot = self._robot_agent()
@@ -400,6 +449,8 @@ class TaskManager(Node):
         out of the way and starts the next cube from the same pose."""
         if self.scenario == HANDOVER:
             robot_left = bool(self.handover.queue)
+        elif self.scenario == STACKING:
+            robot_left = bool(self.handover.queue) or bool(self._stack_candidates())
         else:
             robot_left = self.plan is not None and any(
                 self.tracks[t].status == "pending" for t in self.plan.sequence(ROBOT))
@@ -415,7 +466,9 @@ class TaskManager(Node):
             self.idle_since = None
 
     def _start_next_job(self):
-        if self.scenario == HANDOVER:
+        if self.scenario == STACKING:
+            self._request_next_stack_cube()
+        if self.handover_flow:
             self._start_handover_job()
             return
         if self.plan is None:
@@ -509,7 +562,7 @@ class TaskManager(Node):
             if g is None or g < self.gripper_empty:
                 self._fail_job(f"missed the grasp (gripper at {g:.0f})" if g is not None else "no gripper reading")
                 return
-            self._begin_step("handover" if self.scenario == HANDOVER and self.handover.phase == Phase.PICK
+            self._begin_step("handover" if self.handover_flow and self.handover.phase == Phase.PICK
                              else "carry")
             return
         if j.step == "check_place":
@@ -517,6 +570,8 @@ class TaskManager(Node):
                 return
             if self._in_bin(j.tag, tr.bin.tag_id):
                 tr.status = "done"
+                if self.scenario == STACKING:
+                    self._stack_outcome(j.tag, "dropped")
                 took = time.time() - j.started
                 self.log.info(f"robot finished tag {j.tag} in {took:.1f} s"
                               + (f" (estimate {j.estimate:.1f} s)" if j.estimate else ""))
@@ -617,8 +672,11 @@ class TaskManager(Node):
         it rejects the goal, the machine cancels and the cube goes into its bin."""
         from controls.planner import Unreachable
         j, h, cfg = self.job, self.handover, self.handover_cfg
-        hand = self._handover_hand(now)
-        if hand is None:
+        fixed = self.scenario == STACKING and self.stacking_cfg.handover_from == "fixed"
+        hand = None if fixed else self._handover_hand(now)
+        if fixed:
+            pos, vel, age, side = np.asarray(self.stacking_cfg.fixed_point, float), None, 0.0, None
+        elif hand is None:
             if now - h.since < self.hand_wait:
                 if not j.asked_hand:
                     j.asked_hand = True
@@ -629,20 +687,28 @@ class TaskManager(Node):
         else:
             pos, vel, age, side = hand
         predicted = predict_hand(pos, vel, age, cfg.predict_horizon)
-        point = handover_point(predicted, self.pan_axis, cfg.standoff)
+        point = pos.copy() if fixed else handover_point(predicted, self.pan_axis, cfg.standoff)
         q = self._arm_q()
         try:
             p, pitch = self.planner.handover_pose(point, cfg.pitch, 0.0, q, cfg.reachable_region)
         except Unreachable as e:
             self._handover_cancelled(h.cancel(f"no reachable handover point ({e})")[1])
             return False
-        goal = h.locate(tool_target(p, pitch, 0.0), now, side)
+        preview = ready = None
+        if self.scenario == STACKING:
+            preview = bool(self.stacking_cfg.preview)
+            ready = ready_point(p, self.pan_axis, self.stacking_cfg.ready_standoff)
+            self.last_handover_point = np.asarray(p, float).copy()
+        goal = h.locate(tool_target(p, pitch, 0.0), now, side, preview=preview, ready=ready)
+        if self.scenario == STACKING:
+            self.metrics.stack_located(now, j.tag)
         self.hand_near_at = None
         self.log.info(f"handover point for tag {j.tag}: palm {np.round(pos, 3).tolist()} predicted "
                       f"{np.round(predicted, 3).tolist()} -> {goal.target.pos} pitch {math.degrees(pitch):.0f} deg"
                       + ("" if side else " (default spot)"))
-        self._say(f"tag {j.tag}: handover point set, planning the path to you"
-                  + ("" if side else " (no hand seen, default spot)"))
+        if self.scenario != STACKING:
+            self._say(f"tag {j.tag}: handover point set, planning the path to you"
+                      + ("" if side else " (no hand seen, default spot)"))
         self.changed = True
         return True
 
@@ -653,6 +719,8 @@ class TaskManager(Node):
         if h.needs_point and not self._place_handover(now):
             return
         near = self._hand_near_target(now)
+        if self.scenario == STACKING:
+            self._track_reach(now)
         approaching = h.phase == Phase.APPROACH and h.goal_id is not None and h.goal_status in (None, "accepted",
                                                                                               "running")
         if approaching or h.phase == Phase.MONITORED_STOP:
@@ -724,7 +792,7 @@ class TaskManager(Node):
     def _release_request(self, tag, give_up, reason):
         """A handover job failed or was aborted: retry the request later, or give it up."""
         h = self.handover
-        if self.scenario != HANDOVER or h.tag != tag:
+        if not self.handover_flow or h.tag != tag:
             return
         if h.phase == Phase.PICK:
             h.pick_failed(give_up)
@@ -802,6 +870,8 @@ class TaskManager(Node):
         self._finish_trial(False)
         self.trials.next_trial()
         self.scenario = name
+        if name == STACKING:
+            self._reset_stack()
         self.trial_pending = True
         self._say(f"scenario {name}")
         self.dirty = f"scenario {name}"
@@ -814,6 +884,8 @@ class TaskManager(Node):
         self.metrics.finish(time.time(), completed)
 
     def _human_waiting(self):
+        if self.scenario == STACKING:
+            return False
         if self.scenario == HANDOVER:
             return bool(self.metrics.waiting_for())
         open_cubes = any(tr.status != "done" for tr in self.tracks.values())
@@ -828,6 +900,167 @@ class TaskManager(Node):
             self._say("all cubes handed over")
             self._finish_trial(True)
 
+    # ----- stacking
+
+    def _reset_stack(self):
+        self.pyramid.reset()
+        self.stack_order = ()
+        self.stack_override = None
+        self.last_handover_point = None
+        self.stack_finished = False
+        for tr in self.tracks.values():
+            tr.outcome = None
+            tr.exit = ExitWatch(self.stacking_cfg.gone_time)
+
+    def _stack_outcome(self, tag, outcome):
+        tr = self.tracks[tag]
+        if tr.outcome is not None:
+            return
+        tr.outcome = outcome
+        self.metrics.stack_outcome(tag, outcome)
+        self.log.info(f"stacking: tag {tag} {outcome}")
+        self.dirty = f"tag {tag} {outcome}"
+
+    def _stack_candidates(self):
+        """Cubes the robot can still fetch: pending, no outcome yet, reachable, not in the gripper or handed over."""
+        if self.pyramid.complete:
+            return {}
+        out = {}
+        for tag, tr in self.tracks.items():
+            if tr.outcome is not None or tr.handed or tr.status != "pending" or tr.pos is None:
+                continue
+            if self.job is not None and self.job.tag == tag:
+                continue
+            if self._robot_ok(tr)[0] and not self._in_bin(tag, tr.bin.tag_id):
+                out[tag] = tr.pos.copy()
+        return out
+
+    def _expected_handover_point(self):
+        if self.stacking_cfg.handover_from == "fixed":
+            return np.asarray(self.stacking_cfg.fixed_point, float)
+        if self.last_handover_point is not None:
+            return self.last_handover_point
+        return self.handover_cfg.reachable_region.clamp(
+            handover_point(self.human_rest, self.pan_axis, self.handover_cfg.standoff))
+
+    def _plan_stack(self, why=""):
+        """Exact search over the order of the cubes still to fetch (allocator time model). The robot starts where it
+        is, or after its current handover (from the end of the retreat at the expected handover point)."""
+        cubes = self._stack_candidates()
+        al, cfg = self.allocator, self.handover_cfg
+        point = np.asarray(self._expected_handover_point(), float)
+        after = retreat_end(point, self.pan_axis, cfg.retreat_lift, cfg.retreat_back)
+        if self.job is not None or self.handover.queue:
+            start = after
+        elif self.arm_state is not None and self.arm_state.tool is not None:
+            start = np.asarray(self.arm_state.tool.pos, float)
+        else:
+            start = np.array([0.1, 0.0, 0.3])
+        t0 = time.perf_counter()
+        order, total = best_order(start, cubes, point, after, al.robot_travel, al.cfg.robot_pick_time)
+        self.stack_order = tuple(order)
+        if order:
+            self.log.info(f"stacking order ({why}): {list(order)} robot {total:.1f} s "
+                          f"[{(time.perf_counter() - t0) * 1000:.0f} ms]")
+
+    def _stack_select(self, tag):
+        tr = self.tracks.get(tag)
+        if tr is None or tag not in self._stack_candidates():
+            self._say(f"tag {tag} can't be fetched now", "warning")
+            return
+        self.stack_override = tag
+        self._say(f"fetching tag {tag} next")
+
+    def _request_next_stack_cube(self):
+        if self.job is not None or self.handover.queue or self.stack_finished:
+            return
+        cubes = self._stack_candidates()
+        if not cubes:
+            return
+        now = time.time()
+        settled = [t for t in cubes if now - self.tracks[t].last_move >= self.settle_time]
+        if not settled:
+            return
+        self._plan_stack("next cube")
+        if self.stack_override in settled:
+            tag = self.stack_override
+        else:
+            tag = next((t for t in self.stack_order if t in settled), None)
+        if tag is None:
+            return
+        self.stack_override = None
+        self.handover.request(tag)
+        self.metrics.requested(now, tag)
+        fetched = sum(1 for tr in self.tracks.values() if tr.handed or tr.outcome is not None)
+        self._say(f"fetching cube {fetched + 1} of {len(self.pyramid.slots)}")
+
+    def _track_reach(self, now):
+        """Palm near the target / moving toward it, for the reach lead metrics (from the filtered hand)."""
+        h = self.handover
+        if h.target is None or not h.goal.active:
+            return
+        hand = self._handover_hand(now)
+        if hand is None:
+            return
+        pos, vel = hand[0], hand[1]
+        d = np.asarray(h.target.pos, float) - pos
+        dist = float(np.linalg.norm(d))
+        toward = float(np.dot(np.asarray(vel, float), d) / dist) if vel is not None and dist > 1e-6 else 0.0
+        self.metrics.stack_hand(now, h.tag, dist <= self.handover_cfg.near_radius, toward > MOVING_TOWARD)
+
+    def _stack_exit(self, tr, now):
+        """In the stacking zone, out of the workspace (seen), or not seen."""
+        unseen = tr.last_seen is None or now - tr.last_seen > self.stacking_cfg.unseen_time
+        o = self.objects.get(tr.cube.tag_id)
+        if unseen or o is None:
+            return True, False
+        p = np.asarray(o.pose.pos, float)
+        rho = float(np.linalg.norm(p[:2] - self.pan_axis))
+        return self.stacking_cfg.zone.contains(p) or rho > self.workspace_reach, True
+
+    def _check_stack_exits(self, now):
+        robot_holds = self.job.tag if self.job is not None and self.job.holding else None
+        for tag, tr in self.tracks.items():
+            if tr.outcome is not None or tag == robot_holds:
+                continue
+            gone, seen = self._stack_exit(tr, now)
+            if tr.handed:
+                if tr.exit.update(now, gone):
+                    slot = self.pyramid.fill()
+                    tr.outcome = "placed"
+                    self.metrics.stack_placed(tr.exit.since, tag, "" if slot is None else slot)
+                    left = len(self.pyramid.slots) - self.pyramid.count
+                    self.dirty = f"tag {tag} placed"
+                    if self.pyramid.complete:
+                        self.metrics.stack_done(tr.exit.since)
+                        self._say("pyramid done")
+                    else:
+                        self._say(f"cube placed, {left} left")
+            elif tr.status != "done" and tr.exit.update(now, gone and seen):
+                if self.job is not None and self.job.tag == tag:
+                    self._abort_job(f"tag {tag} left the workspace")
+                tr.status = "done"
+                self._stack_outcome(tag, "human_took")
+                self._say(f"tag {tag} taken from the workspace without a handover", "warning")
+
+    def _check_stack_done(self):
+        if not self.metrics.running or self.job is not None or self.handover.queue or self.stack_finished:
+            return
+        if not self.pyramid.complete:
+            if any(tr.handed and tr.outcome is None for tr in self.tracks.values()):
+                return
+            if self._stack_candidates() or any(tr.status in ("robot_active", "human_active")
+                                               for tr in self.tracks.values() if tr.outcome is None):
+                return
+            for tag, tr in self.tracks.items():
+                if tr.outcome is None and not tr.handed:
+                    self._stack_outcome(tag, "dropped")
+        self.stack_finished = True
+        self.changed = True
+        if not self.pyramid.complete:
+            self._say(f"stacking over, {self.pyramid.count} of {len(self.pyramid.slots)} placed")
+        self._finish_trial(True)
+
     # ----- operator
 
     def _command(self, cmd):
@@ -839,6 +1072,8 @@ class TaskManager(Node):
             self._set_scenario(cmd.mode)
         elif k == "select_object" and self.scenario == HANDOVER:
             self._request_handover(cmd.tag_id)
+        elif k == "select_object" and self.scenario == STACKING:
+            self._stack_select(cmd.tag_id)
         elif k in ("assign", "select_object"):
             tr = self.tracks.get(cmd.tag_id)
             if tr is None:
@@ -876,6 +1111,7 @@ class TaskManager(Node):
                 tr.lock, tr.robot_first = None, False
             if self.scenario == HANDOVER:
                 self._drop_waiting_requests("operator cancel")
+            self.stack_override = None
             self._say("operator assignments cleared")
             self.dirty = "operator cancel"
         elif k == "set_alpha" and cmd.value is not None:
@@ -922,6 +1158,7 @@ class TaskManager(Node):
             tr.reach, tr.reach_pos, tr.planned_pos = None, None, None
             tr.in_bin_raw, tr.in_bin_since = False, 0.0
             tr.handed = False
+        self._reset_stack()
         self.last_robot_tag = None
         self.mode = "paused"
         self.trials.next_trial()
@@ -1034,13 +1271,17 @@ class TaskManager(Node):
         if self.dirty:
             why, self.dirty = self.dirty, None
             self._replan(why)
-        if self.mode == "auto" and self.trial_pending and (self.plan is not None or self.scenario == HANDOVER):
+        if self.mode == "auto" and self.trial_pending and (self.plan is not None or self.handover_flow):
             self.trial_pending = False
             self.trials.start(self.allocator.cfg.alpha, self.plan.makespan if self.plan is not None else None)
             self.metrics.start(time.time(), self.scenario, self.allocator.cfg.alpha, self.trials.layout)
         self.metrics.tick(time.time(), self.job is not None, self._human_waiting())
+        if self.scenario == STACKING:
+            self._check_stack_exits(time.time())
         if self.mode == "auto" and self.scenario == HANDOVER:
             self._check_handover_trial_done()
+        if self.mode == "auto" and self.scenario == STACKING:
+            self._check_stack_done()
         if self.mode == "auto":
             if self.job is not None:
                 self._step_job()
@@ -1067,8 +1308,10 @@ class TaskManager(Node):
                 owner, order, why = HUMAN, 0, "in progress"
             elif tr.status == "done":
                 owner, order, why = "", 0, ""
-            elif self.scenario == HANDOVER and tag in self.handover.queue:
+            elif self.handover_flow and tag in self.handover.queue:
                 owner, order, why = ROBOT, self.handover.queue.index(tag), "requested"
+            elif self.scenario == STACKING and tag in self.stack_order:
+                owner, order, why = ROBOT, self.stack_order.index(tag) + len(self.handover.queue), "planner"
             elif a is not None:
                 busy = self.job is not None if a.owner == ROBOT else \
                     any(t.status == "human_active" for t in self.tracks.values())
@@ -1113,4 +1356,6 @@ class TaskManager(Node):
             "homing" if (self.home_goal is not None or self.reset_goal is not None) else "",
             plan=plan, message=self.message,
             human_route=[[round(float(p[0]), 3), round(float(p[1]), 3)] for p in route], trial=self.trials.trial,
-            trial_stats=self.trials.snapshot(), scenario=self.scenario))
+            trial_stats=self.trials.snapshot(), scenario=self.scenario,
+            stack=self.pyramid.state(self.cube_size, self.stacking_cfg.yaw_deg, self.stack_finished)
+            if self.scenario == STACKING else {}))

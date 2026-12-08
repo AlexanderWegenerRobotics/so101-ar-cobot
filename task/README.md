@@ -5,6 +5,7 @@ Shares the sorting work between robot and human, runs the robot's part, and tell
 ```
 mjpython launch.py dev_viewer     # sim + controller + task node + a sim human that does its part of the plan
 mjpython launch.py vr             # with the Quest: the task node waits for Go on the wrist menu
+mjpython launch.py vr_stacking    # stacking scene (6 cubes in reach), scenario stacking, waits for Go
 ```
 
 | File | What |
@@ -14,7 +15,8 @@ mjpython launch.py vr             # with the Quest: the task node waits for Go o
 | `objects.py` | Cube and bin registry (color, mass, too heavy) from the scene manifest. |
 | `trials.py` | One row per trial in `logs/trials.csv` (sorting study, live numbers for the headset). |
 | `handover.py` | Static handover: handover point from the predicted hand, `HandoverMachine` (phases after the pick). |
-| `metrics.py` | Metrics for both scenarios, `logs/runs/<run>/trials.csv` and `events.csv`. |
+| `stacking.py` | Stacking: pyramid slots, next slot, exact order search, get-ready spot, gone timer. |
+| `metrics.py` | Metrics for all scenarios, `logs/runs/<run>/trials.csv`, `events.csv` and (stacking) `handovers.csv`. |
 | `summarize.py` | `python -m task.summarize [run_dir]`: comparison per scenario. |
 
 ## Allocation
@@ -98,8 +100,8 @@ fails as `blocked` (arm hit something, see controls) does not count as an attemp
 
 ## Scenarios
 
-`scenario` param (`sorting` default, `handover`) or `set_scenario` on `operator/command` (`mode: sorting /
-handover`). Switching ends the running trial (`completed = 0`) and waits for the next one; it is refused while the
+`scenario` param (`sorting` default, `handover`, `stacking`) or `set_scenario` on `operator/command` (`mode: sorting /
+handover / stacking`). Switching ends the running trial (`completed = 0`) and waits for the next one; it is refused while the
 robot holds a cube.
 
 **Handover** (robot to human, static). The robot does nothing on its own. Pointing at a cube (`select_object`) means
@@ -128,6 +130,27 @@ after `release_timeout`: the marker
 is cleared and the robot puts the cube into its bin like in sorting. Losing the cube on the way counts as a failed
 attempt. Pause stops the arm and resumes the same phase toward the same locked point. A handed over cube is `done`
 and no longer tracked.
+
+**Stacking** (robot fetches, human stacks; config/stacking.yaml, scene `config/scene_stacking.yaml`). The cubes lie
+in the robot's workspace, the pyramid (`layers` [3, 2, 1]) is built in the stacking `zone`, outside the arm's reach
+(x 0.41 to 0.50, y 0.28 to 0.42: its nearest corner is 0.47 m from the pan axis, the reach map says 0.44 m). The
+operator never takes a cube from the workspace (study rule; in VR the sim grasp only allows the open gripper and the
+zone). The node keeps exactly one handover request queued, so the robot works by itself; nobody points
+(`select_object` picks the next cube instead). The next cube is the first of an exact search (brute force over every
+order, at most 6! = 720) minimizing the robot's time with the allocator's model (`robot_travel`, pick time): from where
+the arm is, then from the end of each retreat at the expected handover point (the last one, `fixed_point`, or the
+point for `human_rest`). With one expected handover point every later cube costs the same, so the search only decides
+which cube comes first; it replans when a cube moves, is placed, dropped or taken. The next pick starts right after
+the retreat. Each cube then runs through the handover phases above. The handover point comes from the hand as above
+(`handover_from: hand`) or is always `fixed_point` (`fixed`). The goal carries `preview` (study condition) and
+`ready` (`ready_standoff` away from the arm).
+
+Done per cube: handed over (released) and then in the zone, out of the workspace (beyond the reach radius) or unseen
+(missing from `objects` for `unseen_time`) for `gone_time` in a row: `placed`, the next slot fills. A cube that leaves
+the workspace (seen in the zone or beyond the reach) for `gone_time` without a handover: `human_took`, removed from
+the plan. A cancelled handover puts the cube into its bin: `dropped`. The trial ends when the pyramid is complete, or
+when no cube is left to fetch (the rest counts as dropped). Messages: "fetching cube 3 of 6", "cube placed, 2 left",
+"pyramid done".
 
 Goals held by the supervisor: in `monitored_stop` / `release` only `stop` and opening the gripper pass, every other
 arm goal comes back `rejected` with reason `monitored_stop` / `release`. Opening the gripper passes only in `release`
@@ -158,6 +181,17 @@ and the supervisor's reason at the start of the episode). All times in seconds, 
 | `handovers`, `handover_mean_s`, `handover_max_s` | arm stands at the handover point (monitored stop) -> gripper open |
 | `request_to_release_mean_s` | pointing -> gripper open |
 | `requests`, `handovers_cancelled`, `robot_cubes`, `human_cubes`, `robot_jobs`, `robot_failures` | counts |
+| `makespan_s` | stacking: Go -> the last cube of the pyramid placed (the moment it entered the zone) |
+| `placed`, `dropped`, `human_took` | stacking counts (see Scenarios) |
+| `human_wait_s` (stacking), `human_wait_mean_s` | per cube: previous cube placed (or Go) -> the arm in monitored stop with the next one, 0 if the arm was there first; the trial value is the sum |
+| `robot_wait_s`, `robot_wait_mean_s` | per cube: monitored stop -> release (the arm holds the cube and waits for the hand) |
+| `reach_lead_mean_s` | per cube: monitored stop - the palm (filtered hand) first within `near_radius` of the target, positive = the hand was there before the arm stopped |
+| `move_lead_mean_s` | per cube: monitored stop - start of the palm's final approach: the last time its speed toward the target rose above 0.2 m/s before it first came within `near_radius` (a stop on the way, e.g. at the ring, starts it over) |
+| `handover_cycle_mean_s` | per cube: handover point locked and published (when GET READY appears) -> release |
+| `approach_slowdowns`, `approach_slowdown_s`, `approach_stops`, `approach_stop_s`, `approach_fallbacks`, `approach_fallback_s` | the same episodes as above, only while the supervisor is in `handover_approach`: the SSM cost of a hand waiting or reaching early |
+
+Stacking also writes `handovers.csv`, one row per handover with all per-cube values (`index`, `tag_id`, `slot`,
+`outcome`, times relative to Go). `python -m sim.handover.stacking_study` runs the Task 9 comparisons in the sim.
 
 The monitored stop at the handover point (modes `monitored_stop` and `release`) is part of the handover, not an
 intervention. Stops while SSM holds the retreat next to the hand that just took the cube are stops.
@@ -201,6 +235,7 @@ Handover: `scenario` (sorting), `handover` (overrides for `config/handover.yaml`
 `propose_time` 0.5 (marker shown before the arm moves), `hand_wait` 3.0, `hand_max_age` 0.5, `release_timeout` 20,
 `handover_gripper_open` 90,
 `metrics_dir` (default `logs/runs/<start time>`).
+Stacking: `stacking` (overrides for `config/stacking.yaml`, e.g. `{preview: false}` for the baseline).
 
 ## Log
 

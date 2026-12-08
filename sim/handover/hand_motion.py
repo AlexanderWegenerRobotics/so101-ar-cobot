@@ -158,6 +158,202 @@ class HandoverReach(HandMotion):
         return self.pos
 
 
+class StackingOperator(HandMotion):
+    """Scripted operator for the stacking scenario: takes every cube at the handover point and builds the pyramid.
+
+    preview goal (HandoverGoal.preview true): as soon as the goal is published, move the pinch point to the goal's
+    `ready` spot (or `ready_standoff` from the target, away from the pan axis, if set) at `ready_speed` and wait there.
+    late goal (preview false or None): wait where the hand is (rest) until the marker says REACH IN. Either way the
+    reach to the cube starts `reaction_time` after the supervisor's monitored stop, from wherever the hand is, at
+    `reach_speed`. The cube is taken once the gripper opens (driver.take_cube), the hand pulls back after
+    `hold_after_release`, carries the cube to the next slot of TaskState.stack (lift, over, down: `stack_time` in
+    total including the release), lets go there (the weld is released at the slot, physics settles the cube) and
+    goes back to rest, or straight to the next ready spot if a preview goal is already shown. The hand never takes
+    a cube from the table (study rule).
+
+    While it waits at the ring and the supervisor holds the arm (SSM stop, the marker says BACK OFF) for
+    `back_off_after` seconds, it moves `back_off_step` further away from the arm and waits again (None: it never
+    yields, the approach then times out)."""
+
+    def __init__(self, rest, reaction_time=0.3, reach_speed=0.8, ready_speed=0.6, stack_time=2.0,
+                 reach_offset=(0.02, 0.0, -0.01), withdraw_speed=0.6, hold_after_release=0.3, ready_standoff=None,
+                 carry_clearance=0.06, pan_axis=(0.0388, 0.0), back_off_after=0.5, back_off_step=0.05):
+        self.rest = np.asarray(rest, float)
+        self.reaction_time = reaction_time
+        self.reach_speed = reach_speed
+        self.ready_speed = ready_speed
+        self.stack_time = stack_time
+        self.reach_offset = np.asarray(reach_offset, float)
+        self.withdraw_speed = withdraw_speed
+        self.hold_after_release = hold_after_release
+        self.ready_standoff = ready_standoff
+        self.carry_clearance = carry_clearance
+        self.pan_axis = np.asarray(pan_axis, float)
+        self.back_off_after = back_off_after
+        self.back_off_step = back_off_step
+        self.stop_since = None
+        self.back_offs = 0
+        self.ssm = load_ssm_config()
+        self.pos = self.rest.copy()
+        self.state = "idle"
+        self.moves = []
+        self.goal_id = None
+        self.served = set()
+        self.go_at = None
+        self.release_t = None
+        self.cube = None
+        self.placed = 0
+        self.until = None
+        self.log = []
+
+    def _move_to(self, t, target, speed=None, duration=None):
+        self.moves = [MinJerkMove(t, self.pos, target, speed, duration)]
+
+    def _path(self, t, points, durations):
+        self.moves, t0, a = [], t, self.pos
+        for b, d in zip(points, durations):
+            self.moves.append(MinJerkMove(t0, a, b, duration=d, min_duration=0.1))
+            t0 += self.moves[-1].duration
+            a = np.asarray(b, float)
+
+    def _advance(self, t):
+        while self.moves and self.moves[0].done(t) and len(self.moves) > 1:
+            self.pos = self.moves[0].b.copy()
+            self.moves.pop(0)
+        if self.moves:
+            self.pos = self.moves[0].at(t)
+            if self.moves[0].done(t):
+                self.pos = self.moves[0].b.copy()
+                self.moves = []
+        return not self.moves
+
+    def _ready(self, goal, ctx):
+        if self.ready_standoff is not None or goal.ready is None:
+            from task.stacking import ready_point
+            standoff = self.ready_standoff if self.ready_standoff is not None else 0.2
+            spot = ready_point(goal.target.pos, self.pan_axis, standoff)
+        else:
+            spot = np.asarray(goal.ready, float)
+        return spot - ctx.pinch_offset()
+
+    def _goal(self, ctx):
+        g = ctx.handover
+        if g is None or not g.active or g.goal_id in self.served:
+            return None
+        return g
+
+    def _released(self, ctx):
+        mode = ctx.safety.mode if ctx.safety is not None else None
+        grip = ctx.arm_state.joints.get("gripper") if ctx.arm_state is not None else None
+        return mode == "retreat" or (grip is not None and grip > self.ssm.gripper_open_threshold)
+
+    def _slot(self, ctx):
+        stack = getattr(ctx.task, "stack", None) or {}
+        slots = stack.get("slots") or []
+        if not slots:
+            return None, None
+        i = max(self.placed, stack.get("filled", 0))
+        i = min(i, len(slots) - 1)
+        return np.asarray(slots[i], float), float(stack.get("yaw_deg", 0.0))
+
+    def update(self, t, ctx):
+        done = self._advance(t)
+        goal = self._goal(ctx)
+        mode = ctx.safety.mode if ctx.safety is not None else None
+        stopped = mode in ("monitored_stop", "release")
+        self.waiting = self.state in ("idle", "to_ready", "at_ready") and self.cube is None
+        if self.state in ("idle", "to_ready", "at_ready"):
+            if goal is None:
+                if self.state != "idle":
+                    self._move_to(t, self.rest, self.withdraw_speed)
+                    self.state = "idle"
+                return self.pos
+            if goal.goal_id != self.goal_id:
+                self.goal_id = goal.goal_id
+                ctx.mark("proposed")
+                if goal.preview and not stopped:
+                    self._move_to(t, self._ready(goal, ctx), self.ready_speed)
+                    self.state = "to_ready"
+                    ctx.mark("ready_start")
+            if self.state == "to_ready" and not self.moves:
+                self.state = "at_ready"
+                ctx.mark("at_ready")
+            held = ctx.safety is not None and ctx.safety.stop and not stopped
+            if self.state == "at_ready" and held and self.back_off_after is not None:
+                self.stop_since = t if self.stop_since is None else self.stop_since
+                if t - self.stop_since >= self.back_off_after:
+                    away = self.pos[:2] - np.asarray(goal.target.pos[:2], float)
+                    n = float(np.linalg.norm(away))
+                    step = np.zeros(3)
+                    step[:2] = away / n * self.back_off_step if n > 1e-6 else 0.0
+                    self._move_to(t, self.pos + step, self.ready_speed)
+                    self.state, self.stop_since = "to_ready", None
+                    self.back_offs += 1
+                    ctx.mark("back_off")
+            else:
+                self.stop_since = None
+            if stopped:
+                self.state, self.go_at = "react", t + self.reaction_time
+                ctx.mark("trigger")
+            return self.pos
+        if self.state == "react":
+            if goal is None:
+                self._move_to(t, self.rest, self.withdraw_speed)
+                self.state = "idle"
+            elif t >= self.go_at:
+                target = np.asarray(goal.target.pos, float) + self.reach_offset - ctx.pinch_offset()
+                self._move_to(t, target, self.reach_speed)
+                self.state = "reach"
+                ctx.mark("reach_start")
+            return self.pos
+        if self.state == "reach":
+            if self.cube is None and (mode == "release" or self._released(ctx)):
+                self.cube = ctx.take_cube(self.pos)
+            if self.release_t is None and self._released(ctx) and self.cube is not None:
+                self.release_t = t
+                ctx.mark("released")
+            active = ctx.handover is not None and ctx.handover.active and ctx.handover.goal_id == self.goal_id
+            if self.release_t is None and not active and self.cube is None:
+                self.served.add(self.goal_id)
+                self._move_to(t, self.rest, self.withdraw_speed)
+                self.state = "idle"
+            elif self.release_t is not None and t >= self.release_t + self.hold_after_release:
+                self.served.add(self.goal_id)
+                self._carry(t, ctx)
+            return self.pos
+        if self.state == "carry" and done:
+            slot, _ = self._slot(ctx)
+            ctx.place_cube(slot)
+            self.cube = None
+            self.placed += 1
+            self.release_t = None
+            ctx.mark("placed")
+            self.log.append(t)
+            self.state, self.until = "let_go", t + 0.15 * self.stack_time
+            return self.pos
+        if self.state == "let_go" and t >= self.until:
+            up = self.pos + [0.0, 0.0, self.carry_clearance]
+            self._path(t, [up, self.rest], [0.3, max(0.3, 1.875 * float(np.linalg.norm(self.rest - up))
+                                                     / self.withdraw_speed)])
+            self.state = "idle"
+        return self.pos
+
+    def _carry(self, t, ctx):
+        slot, yaw = self._slot(ctx)
+        if slot is None:
+            self._move_to(t, self.rest, self.withdraw_speed)
+            self.state = "idle"
+            return
+        off = ctx.held_offset(yaw)
+        palm = slot + [0.0, 0.0, 0.001] - off
+        z = max(self.pos[2], palm[2] + self.carry_clearance)
+        lift = np.array([self.pos[0], self.pos[1], z])
+        over = np.array([palm[0], palm[1], z])
+        T = self.stack_time
+        self._path(t, [lift, over, palm], [0.15 * T, 0.45 * T, 0.25 * T])
+        self.state = "carry"
+
+
 class ParallelPass(HandMotion):
     """Catch-up case: every time the arm starts a move (after the first `skip`), the hand passes alongside it,
     `offset` to the side, in the same direction and `speed_factor` times faster, from `behind` behind the arm's start
@@ -364,7 +560,7 @@ def load_recording(path, side="right"):
 
 
 MOTIONS = {"still": Still, "handover_reach": HandoverReach, "parallel_pass": ParallelPass, "follow_arm": FollowArm,
-           "sudden_approach": SuddenApproach, "agent": AgentMotion, "replay": Replay}
+           "sudden_approach": SuddenApproach, "agent": AgentMotion, "replay": Replay, "stacking": StackingOperator}
 
 
 def make_motion(cfg):
@@ -439,6 +635,7 @@ class SimHandDriver:
         self.object_pos = {}
         self.bin_tags = {b["tag_id"] for b in self.world.manifest["bins"]}
         self.held = None
+        self.release_next = False
         with harness.patched():
             motion.setup(self)
         self.palm = np.asarray(motion.update(harness.now, self), float)
@@ -490,6 +687,25 @@ class SimHandDriver:
         self.world.grasp(self.side, best, pose)
         return best
 
+    def held_offset(self, yaw_deg):
+        """Turn the held cube to the stack's yaw (about its own center) and return cube - palm."""
+        if self.held is None:
+            return np.zeros(3)
+        name, off, _ = self.held
+        self.held = (name, off, yaw_quat(np.radians(yaw_deg)))
+        return np.asarray(off, float)
+
+    def place_cube(self, pos):
+        """Let go of the held cube at pos (base frame, cube center), at rest, aligned with its current quat."""
+        if self.held is None:
+            return None
+        name, _, quat = self.held
+        if pos is not None:
+            self.world.move_grasp(self.side, Pose(np.asarray(pos, float) + [0.0, 0.0, 0.001], quat))
+        self.held = None
+        self.release_next = True
+        return name
+
     def pinch_offset(self, quat=None):
         """Pinch point (middle of thumb and index tip) minus palm, in base, for the hand's orientation."""
         q = quat if quat is not None else (self.motion.quat if self.motion.quat is not None else self.quat)
@@ -514,6 +730,9 @@ class SimHandDriver:
                                                              else self.quat, float)))
 
     def tick(self):
+        if self.release_next:
+            self.world.release(self.side, np.zeros(3))
+            self.release_next = False
         self._drain()
         t = self.h.now
         self.palm = np.asarray(self.motion.update(t, self), float)

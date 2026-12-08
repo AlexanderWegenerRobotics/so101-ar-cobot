@@ -1,0 +1,20 @@
+# Collaborative stacking (Task 9): the robot fetches every cube, the human builds a pyramid out of the robot's
+# reach. Read with interfaces.config.load_stacking_config(), task node param `stacking` overrides it.
+layers: [3, 2, 1]           # cubes per layer, bottom first, each layer one less (6 cubes)
+slot_gap: 0.004             # m, gap between neighbouring cubes in a layer
+origin: [0.455, 0.35]       # m, base frame, center of the bottom row (on the table)
+yaw_deg: 0.0                # rotation of the stack frame; the bottom row runs along the stack's y axis
+zone:                       # base frame box of the stacking area. Its corner nearest the pan axis is 0.47 m from it,
+  x: [0.41, 0.50]           # beyond the arm's 0.44 m reach (config/workspace.json, zone reach) plus 2 cm for the
+  y: [0.28, 0.42]           # jaws; x ends at the table edge (0.50)
+  z: [-0.01, 0.20]
+gone_time: 1.5              # s, a handed over cube in the zone, out of the workspace or unseen this long is placed
+unseen_time: 0.3            # s, a cube missing from `objects` this long counts as not seen
+preview: true               # study condition. true: handover point and get-ready ring as soon as the point is locked
+                            # (GET READY). false: nothing until the arm stands in monitored stop (REACH IN)
+ready_standoff: 0.40        # m, get-ready spot = handover point moved this far away from the arm (pan axis ->
+                            # point, same height). Sim sweep (Task 9 report): from 0.35 a hand waiting there no
+                            # longer stops the approach, from 0.40 it hardly slows it; closer costs stops
+handover_from: hand         # hand: handover point from the current hand as in the handover scenario. fixed: always
+                            # fixed_point (more repeatable between trials)
+fixed_point: [0.29, 0.14, 0.12]  # m, base frame, the fixed handover point toward the stack (inside reachable_region)

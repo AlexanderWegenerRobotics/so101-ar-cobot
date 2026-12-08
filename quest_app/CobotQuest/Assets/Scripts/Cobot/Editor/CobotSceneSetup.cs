@@ -26,6 +26,7 @@ namespace Cobot.EditorTools
             var tasks = GetOrAdd<TaskOverlay>(anchorGo);
             var mission = GetOrAdd<MissionControl>(anchorGo);
             var handover = GetOrAdd<HandoverMarker>(anchorGo);
+            var ghost = GetOrAdd<StackGhost>(anchorGo);
 
             var cam = Camera.main;
             Set(anchor, "head", cam != null ? cam.transform : null);
@@ -34,6 +35,7 @@ namespace Cobot.EditorTools
             Set(tasks, "anchor", anchor);
             Set(mission, "anchor", anchor);
             Set(handover, "anchor", anchor);
+            Set(ghost, "anchor", anchor);
             Set(renderer, "baseMaterial", AssetDatabase.LoadAssetAtPath<Material>(LitMaterial));
             Set(streamer, "anchor", anchor);
             Set(wristMenu, "baseMaterial", AssetDatabase.LoadAssetAtPath<Material>(LitMaterial));

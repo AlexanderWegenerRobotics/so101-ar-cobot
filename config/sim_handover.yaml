@@ -144,3 +144,22 @@ scenarios:
     task: {node: task.node:TaskManager, params: {scenario: handover, autostart: true}}
     commands:
       - {t: 1.0, kind: select_object, tag_id: auto}
+
+  # Task 9: collaborative stacking. The robot fetches all 6 cubes (scene_stacking.yaml), the scripted operator takes
+  # each one at the handover point and builds the 3-2-1 pyramid. preview: the operator moves to the get-ready ring
+  # as soon as the handover point is published; late: it waits at rest until the monitored stop (baseline).
+  stacking_preview:
+    scene: config/scene_stacking.yaml
+    duration: 240.0
+    end: stacking_done
+    hand: {motion: {kind: stacking, rest: [0.78, 0.15, 0.15], reaction_time: 0.3, reach_speed: 0.8, ready_speed: 0.6,
+                    stack_time: 2.0}}
+    task: {node: task.node:TaskManager, params: {scenario: stacking, autostart: true, stacking: {preview: true}}}
+
+  stacking_late:
+    scene: config/scene_stacking.yaml
+    duration: 240.0
+    end: stacking_done
+    hand: {motion: {kind: stacking, rest: [0.78, 0.15, 0.15], reaction_time: 0.3, reach_speed: 0.8, ready_speed: 0.6,
+                    stack_time: 2.0}}
+    task: {node: task.node:TaskManager, params: {scenario: stacking, autostart: true, stacking: {preview: false}}}

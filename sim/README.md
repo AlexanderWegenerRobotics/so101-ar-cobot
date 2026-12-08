@@ -125,6 +125,8 @@ Runs the whole loop in MuJoCo without hardware, faster than real time and repeat
 python -m sim.handover.run                                     every scenario, metrics to logs/sim_handover/<time>/
 python -m sim.handover.run static_handover catch_up --seeds 0 1 2
 python -m sim.handover.run static_handover --set quest.loss_prob=0.05 --set arm.stopping_time=0.2
+python -m sim.handover.run stacking_preview stacking_late    # Task 9: robot fetches, sim operator stacks
+python -m sim.handover.stacking_study                         # Task 9 analysis: preview vs late, standoff sweep, hand vs fixed
 mjpython -m sim.handover.run static_handover --viewer --realtime 1
 python -m sim.handover.recorder --seconds 30                   record the real Quest stream (with cobot-launch quest running)
 ```

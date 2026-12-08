@@ -79,10 +79,20 @@ def pinch_frame(joints):
 
 class Grasper:
     """Pinch grasp for a Quest or agent hand: pinch above grab_pinch near a cube welds it to the pinch point, below
-    release_pinch lets go (with the hand's velocity)."""
+    release_pinch lets go (with the hand's velocity).
 
-    def __init__(self, world, side, grab_pinch=0.8, release_pinch=0.5, radius=0.05, max_speed=2.0):
+    rule `stacking` (study rule, the operator never takes a cube from the robot's workspace): only a cube in the
+    robot's gripper (within gripper_radius of the tool point, lifted above lifted_z, i.e. at a handover, not one the
+    arm is about to pick from the table) or one already in the stacking zone (to fix the stack) can be grabbed."""
+
+    def __init__(self, world, side, grab_pinch=0.8, release_pinch=0.5, radius=0.05, max_speed=2.0, rule=None,
+                 zone=None, gripper_radius=0.05, lifted_z=0.045):
         self.world = world
+        self.rule = None
+        self.zone = zone
+        self.gripper_radius = gripper_radius
+        self.lifted_z = lifted_z
+        self.set_rule(rule)
         self.side = side
         self.grab_pinch = grab_pinch
         self.release_pinch = release_pinch
@@ -122,6 +132,8 @@ class Grasper:
                 continue
             if holds is not None and holds(name):
                 continue
+            if not self.allowed(name):
+                continue
             d = np.linalg.norm(self.world.body_pose_base(name).pos - frame.pos)
             if d < best_d:
                 best, best_d = name, d
@@ -129,6 +141,21 @@ class Grasper:
             return
         self.offset = frame.inverse() * self.world.body_pose_base(best)
         self.world.grasp(self.side, best, frame * self.offset)
+
+    def allowed(self, name):
+        if self.rule != "stacking":
+            return True
+        p = self.world.body_pose_base(name).pos
+        if self.zone is not None and self.zone.contains(p):
+            return True
+        tool = self.world.base_from_mujoco().transform_point(self.world.site_pose("gripperframe").pos)
+        return p[2] > self.lifted_z and float(np.linalg.norm(p - tool)) <= self.gripper_radius
+
+    def set_rule(self, rule):
+        if rule == "stacking" and self.zone is None:
+            from interfaces.config import load_stacking_config
+            self.zone = load_stacking_config().zone
+        self.rule = rule
 
     def drop(self):
         if self.offset is None:
@@ -286,7 +313,7 @@ class SimHand(Node):
                                         **self.params.get("timing", {}))
         elif self.mode == "bus":
             from interfaces.bus import Subscriber
-            self.sub = Subscriber(Topic.HAND, self.bus_cfg)
+            self.sub = Subscriber([Topic.HAND, Topic.TASK_STATE], self.bus_cfg)
             grasp = self.params.get("grasp", {})
             self.graspers = {side: Grasper(self.world, side, **grasp) for side in ("left", "right")}
         elif self.mode == "agent":
@@ -330,7 +357,13 @@ class SimHand(Node):
             self.world.set_hand(self.side, np.asarray(msg.joints))
             self.publish(Topic.HAND, msg)
         else:
-            for _, msg in self.sub.drain():
+            for topic, msg in self.sub.drain():
+                if topic == Topic.TASK_STATE:
+                    rule = "stacking" if getattr(msg, "scenario", "") == "stacking" else None
+                    for g in self.graspers.values():
+                        if g.rule != rule:
+                            g.set_rule(rule)
+                    continue
                 if msg.source.startswith("sim"):
                     continue
                 self.world.set_hand(msg.side, np.asarray(msg.joints) if msg.tracked and msg.joints else None)
