@@ -109,4 +109,4 @@ profiles:
     broker: false   # the other launcher runs the broker
     nodes:
       - node: supervisor.camera_guard:CameraGuard
-        params: {camera: opencv, slow_size: 0.10, stop_size: 0.20, clear_time: 0.5}
+        params: {camera: opencv, slow_size: 0.12, stop_size: 0.25, clear_time: 0.5}
