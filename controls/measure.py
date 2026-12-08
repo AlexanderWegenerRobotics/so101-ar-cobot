@@ -37,7 +37,8 @@ Positions come from the joint encoders through the kinematic model. Writes raw.c
 (one row per run) and results.csv (mean and worst case of every metric) to logs/measure/<time>/ and prints the
 results.
 
-Hold the arm upright when it starts and again before pressing Enter at the end: the arm goes limp on disconnect.
+Every test starts from the reference pose (all joints 0: upper arm up, forearm forward). Hold the arm close to it
+when the script starts and again before pressing Enter at the end: the arm goes limp on disconnect.
 """
 import argparse
 import csv
@@ -49,7 +50,7 @@ from pathlib import Path
 import numpy as np
 
 from controls.kinematics import ARM_JOINTS, GRIPPER, SO101Kinematics
-from controls.planner import Planner
+from controls.planner import Planner, Unreachable
 from controls.trajectory import Trajectory
 from hardware import load_robot_config, make_robot
 
@@ -320,8 +321,12 @@ def main():
     raw, summary = [], []
     rig = Rig()
     try:
-        if "latency" in args.tests:
+        try:
             rig.move(rig.q_for({}), RETURN_SPEED)
+        except Unreachable:
+            raise SystemExit("the way to the reference pose goes through the table: hold the arm with the upper arm "
+                             "up and the forearm forward, then start again")
+        if "latency" in args.tests:
             for joint in ARM_JOINTS:
                 for run in range(args.runs):
                     tags = {"test": "latency", "name": joint, "speed": "", "run": run}
