@@ -230,9 +230,11 @@ def catch_up(legacy, trail=0.38, omega=60.0, seconds=1.6, accel=False):
 
 
 def test_catch_up_parallel_motion_does_not_stop_with_ssm():
-    legacy = catch_up(legacy=True)
+    # 0.44 m: inside the fixed S (0.42 m plus the link and finger radii), so the legacy rule stops; with the measured
+    # latency (Dec 8) SSM keeps full speed from about 0.44 m on (0.38 m was enough with the placeholders)
+    legacy = catch_up(legacy=True, trail=0.44)
     assert any(s.zone == "stop" for s in legacy)
-    states = catch_up(legacy=False)
+    states = catch_up(legacy=False, trail=0.44)
     assert all(s.mode == "normal" and not s.fallback for s in states)
     assert not any(s.stop for s in states)
     assert all(s.speed_scale > 0.8 for s in states)
