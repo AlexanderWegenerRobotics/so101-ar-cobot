@@ -53,7 +53,10 @@ def make_robot(backend=None, cfg=None, world=None):
     if backend == "sim":
         from hardware.sim_so101 import SimSO101Follower, SimSO101FollowerConfig
         world = world or get_sim_world(cfg)
-        config = SimSO101FollowerConfig(joint_map=cfg.get("sim", {}).get("joint_map", {}), **common)
+        # The sim always derives its calibration from the model. The real arm's file in config/calibration has the
+        # real servo ranges: with it the sim reads joint angles a few degrees off and the sim gripper misses grasps.
+        sim_common = {**common, "calibration_dir": None}
+        config = SimSO101FollowerConfig(joint_map=cfg.get("sim", {}).get("joint_map", {}), **sim_common)
         return SimSO101Follower(config, world)
     raise ValueError(f"unknown backend {backend!r}, use 'sim' or 'real'")
 
