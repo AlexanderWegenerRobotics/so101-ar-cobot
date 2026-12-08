@@ -260,10 +260,30 @@ def test_latency_monitor_budget():
         mon.add_processing(now - i * 0.01, 0.01)
     r = mon.report(now)
     assert not r.budget_exceeded
-    assert r.total_p95 == pytest.approx(0.06) and r.samples == 50
+    assert r.total_p95 == pytest.approx(0.06) and r.total_mean == pytest.approx(0.06) and r.samples == 50
     for i in range(50):
         mon.add_comm(now, 0.2)
     assert mon.report(now).budget_exceeded
+
+
+def test_short_latency_spike_stays_within_budget_lasting_one_does_not():
+    rng = np.random.default_rng(7)
+    c = cfg(latency={"budget": 0.12, "tracking_latency": 0.03, "window": 2.0})
+    clock = ClockSync(keep=8, max_rtt=0.1)
+    mon = LatencyMonitor(c, clock)
+    for i in range(5):
+        clock.add(reply(rng, T0 + 0.5 * i, seq=i))
+    now = T0 + 2.5
+    for i in range(120):
+        t = now - 2.0 + i / 60
+        mon.add_comm(t, 0.15 if i >= 110 else 0.01)
+        mon.add_processing(t, 0.012)
+    r = mon.report(now)
+    assert r.total_p95 > r.budget and not r.budget_exceeded
+    for i in range(60):
+        mon.add_comm(now + i / 60, 0.15)
+        mon.add_processing(now + i / 60, 0.012)
+    assert mon.report(now + 1.0).budget_exceeded
 
 
 def test_latency_log_writes_csv(tmp_path):

@@ -82,7 +82,7 @@ stale data or a position std above `validity.max_position_std`.
 **`LatencyReport`**: `clock_offset`, `synced`, `rtt`, `comm_mean`/`comm_p95`/`comm_max` (capture to bridge receive,
 over `window`), `processing_mean`/`processing_p95`/`processing_max` (bridge receive to supervisor output, i.e.
 `SafetyState.stamp - SafetyState.hand_stamp`), `tracking_latency` (offline measured Quest delay, from config),
-`total_p95 = tracking_latency + comm_p95 + processing_p95`, `budget`, `budget_exceeded`, `samples`. Until the clock
+`total_p95 = tracking_latency + comm_p95 + processing_p95` (logged), `total_mean` (same with the means, checked against the budget), `budget`, `budget_exceeded`, `samples`. Until the clock
 is synced `budget_exceeded` stays true, so the supervisor starts in fallback.
 
 **`SupervisorMode`** (`str` enum, lowercase on the wire): `NORMAL`, `HANDOVER_APPROACH`, `MONITORED_STOP`, `RELEASE`,

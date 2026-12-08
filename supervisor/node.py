@@ -3,11 +3,12 @@
 Two rules, picked by the mode (supervisor/modes.py, table in docs/interfaces.md):
 
 SSM (NORMAL, HANDOVER_APPROACH, RETREAT), velocity based, ISO 10218-2:2025 (supervisor/ssm.py). Each hand is the
-filtered palm from hand/state, predicted to now, as a sphere of ssm.hand_radius; the arm is a capsule of
-link_radius per moving link. For every hand and capsule: closest points, the arm point velocity from the Jacobian
-and the joint velocities (differenced arm/state), the closing speed along the line between the closest points and
-the protective distance S_p, with T_r from the measured latency (LatencyReport.total_p95) and Z_d from the Kalman
-covariance along that line. The pair with the smallest margin d - S_p decides:
+filtered palm from hand/state, predicted to now, with the tracked joints and the forearm as spheres around it
+(ssm.hand_model, see hand_spheres); the arm is a capsule of link_radius per moving link. For every hand sphere and
+capsule: closest points, the arm point velocity from the Jacobian and the joint velocities (differenced
+arm/state), the closing speed along the line between the closest points and the protective distance S_p, with the
+sample's own age since capture, T_r = tracking latency + one tick + command latency (see reaction_time) and Z_d
+from the Kalman covariance along that line. The pair with the smallest margin d - S_p decides:
 
     margin < 0 (or < hysteresis while stopped)   stop
     margin < ssm.slow_buffer                     speed_scale = margin / ssm.slow_buffer
@@ -210,8 +211,8 @@ class SafetySupervisor(Node):
         lat = self.latency
         if lat is None or now - self.latency_time > 3.0 / self.tracking.latency.publish_hz:
             return "no latency report"
-        if lat.budget_exceeded or lat.total_p95 is None:
-            return "latency budget exceeded" + (f" ({lat.total_p95 * 1000:.0f} ms)" if lat.total_p95 else "")
+        if lat.budget_exceeded or lat.total_mean is None:
+            return "latency budget exceeded" + (f" (mean {lat.total_mean * 1000:.0f} ms)" if lat.total_mean else "")
         return ""
 
     def degraded(self, now):
@@ -240,7 +241,7 @@ class SafetySupervisor(Node):
                 return f"hand covariance too large ({side})"
             return f"hand invalid ({side}: {reason})"
         if self.lost:
-            t_r = ssm_math.reaction_time(self.latency.total_p95, self.rate_hz, self.ssm.command_latency)
+            t_r = self.reaction_time()
             caps = self.capsules(self.arm_state.joints) if self.arm_state is not None else []
             for side, (reason, last, captured) in sorted(self.lost.items()):
                 best = self.lost_hand_margin(last, captured, now, caps, t_r)
@@ -270,7 +271,7 @@ class SafetySupervisor(Node):
     def ssm_check(self, now):
         """Most critical hand / capsule pair: (margin, distance, S_p, closing speed, hand_stamp, note), None without
         hands. Valid hands with their Kalman state, lost hands with their reachable set (see lost_hand_margin)."""
-        t_r = ssm_math.reaction_time(self.latency.total_p95, self.rate_hz, self.ssm.command_latency)
+        t_r = self.reaction_time()
         caps = self.capsules(self.arm_state.joints)
         best = None
         for side in sorted(self.seen):
@@ -295,7 +296,7 @@ class SafetySupervisor(Node):
                                                    else state.position_std())
                     if self.ssm.hand_accel_max > 0:
                         s_p = ssm_math.protective_distance_accel(
-                            sep.hand_speed, sep.arm_speed, t_r, max(now - state.stamp, 0.0), self.ssm, z_d,
+                            sep.hand_speed, sep.arm_speed, t_r, self.sample_age(state, now), self.ssm, z_d,
                             self.cfg["arm_speed"], max(now - self.arm_time, 0.0), intrusion)
                     else:
                         s_p = ssm_math.protective_distance(sep.hand_speed, sep.arm_speed, t_r, self.ssm, z_d,
@@ -304,6 +305,17 @@ class SafetySupervisor(Node):
                     if best is None or margin < best[0]:
                         best = (margin, sep.distance, s_p, sep.closing_speed, state.recv_stamp, "")
         return best
+
+    def reaction_time(self):
+        """T_r after the hand position: the Quest tracking delay (not visible in the stamps), one supervisor tick and
+        the command latency. Comm and processing are not in it: the hand is predicted to now from each sample's own
+        capture time (sample_age), so they are already accounted for per sample."""
+        return ssm_math.reaction_time(self.latency.tracking_latency, self.rate_hz, self.ssm.command_latency)
+
+    @staticmethod
+    def sample_age(state, now):
+        """Time since the capture of the newest sample in state (estimator age plus the time since its output)."""
+        return max(now - state.stamp, 0.0) + max(state.sample_age or 0.0, 0.0)
 
     def hand_spheres(self, side, state, now):
         """(centers, radii, intrusion distance C) of a valid hand: with ssm.hand_model joints the newest raw joints

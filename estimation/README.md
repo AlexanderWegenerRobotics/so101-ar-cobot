@@ -54,7 +54,7 @@ Retune the two together (a test checks the order).
 
 `budget_exceeded` is true while the clock is not synced, while there are no comm samples (no hand packets with
 `quest_stamp`) or no processing samples (no `SafetyState` with `hand_stamp`) in the window, or when
-`total_p95 > budget`. The supervisor fills `hand_stamp` in every mode, fallback included, with the receive time of
+`total_mean > budget` (moving average; total_p95 is logged). The supervisor fills `hand_stamp` in every mode, fallback included, with the receive time of
 the newest hand data it has (raw `hand` samples count, so it is measured while tracking is lost). Each `hand_stamp`
 is counted once, at the first `SafetyState` that carries it.
 

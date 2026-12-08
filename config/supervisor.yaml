@@ -26,7 +26,8 @@ hysteresis: 0.06      # m, a stop is released only above S + hysteresis; above t
 # interfaces.config.load_ssm_config(). The fixed S above stays the guaranteed fallback (and what UPPAAL checks).
 # S_p = v_h*(T_r + T_s) + v_r*T_r + S_s + C + Z_d + Z_r
 #   v_h  closing speed of the hand (Kalman), or human_speed_fallback in fallback
-#   T_r  reaction time = LatencyReport.total_p95 + 1/rate_hz + command_latency
+#   T_r  reaction time = tracking_latency + 1/rate_hz + command_latency. Comm and processing are not in it: the
+#        hand is predicted to now from each sample's own capture time, and the acceleration bound runs over that age
 #   T_s  stopping_time, S_s stopping_distance, C intrusion_distance
 #   Z_d  sigma_factor * hand position std along the separation direction (Kalman covariance)
 #   Z_r  robot_position_uncertainty

@@ -6,9 +6,10 @@ clock_sync:
 
 latency:
   window: 2.0           # s, sliding window for mean / p95 / max
-  budget: 0.12          # s, LatencyReport.total_p95 above this sets budget_exceeded. Processing alone is about one
-                        # supervisor period (30 Hz, p95 ~38 ms in sim), so nominal total_p95 is ~95 ms and 0.10 left
-                        # no headroom (fallback flicker). SSM uses the measured total_p95 in T_r either way.
+  budget: 0.12          # s, LatencyReport.total_mean (moving average over `window`) above this sets budget_exceeded,
+                        # so a short spike doesn't cause a fallback, a lasting slowdown does. Late single samples are
+                        # covered per sample (their age in S_p, max_sample_age). total_p95 is only logged. The UPPAAL
+                        # fallback distance assumes T_r at this budget.
   tracking_latency: 0.03  # s, placeholder, Quest internal tracking delay (measured offline with a phone video)
   publish_hz: 10.0
   log_dir: logs/latency # gitignored

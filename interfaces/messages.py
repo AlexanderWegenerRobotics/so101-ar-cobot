@@ -202,7 +202,8 @@ class LatencyReport:
     """Runtime latency (topic `latency`), seconds. `clock_offset` = quest clock - pc clock, so
     pc_time = quest_time - clock_offset. `comm_*` is capture (Quest) to receive (PC), over the last `window` seconds.
     `processing_*` is bridge receive to supervisor output. `tracking_latency` is the offline measured Quest
-    pipeline delay from config. `total_p95` = tracking_latency + comm_p95 + processing_p95, checked against `budget`."""
+    pipeline delay from config. `total_p95` = tracking_latency + comm_p95 + processing_p95 (logged),
+    `total_mean` = tracking_latency + comm_mean + processing_mean, the moving average checked against `budget`."""
     clock_offset: float | None
     synced: bool = False
     rtt: float | None = None
@@ -214,6 +215,7 @@ class LatencyReport:
     processing_max: float | None = None
     tracking_latency: float = 0.0
     total_p95: float | None = None
+    total_mean: float | None = None
     budget: float = 0.0
     budget_exceeded: bool = True
     window: float = 0.0

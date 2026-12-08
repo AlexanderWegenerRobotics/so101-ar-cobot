@@ -22,7 +22,7 @@
 ```
 v_h = v_hand . u      v_r = -v_arm . u      v_c = v_h + v_r   (closing speed, positive = approaching)
 S_p = max(v_c, v_min) * T_r + max(v_h, v_min) * T_s + S_s + C + Z_d + Z_r
-T_r = LatencyReport.total_p95 + 1 / rate_hz + command_latency
+T_r = tracking_latency + 1 / rate_hz + command_latency    (comm and processing: per sample, in the hand's age)
 Z_d = sigma_factor * hand position std along u (Kalman covariance)
 ```
 

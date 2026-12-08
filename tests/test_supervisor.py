@@ -64,7 +64,8 @@ class Rig:
             q += self.hand_messages("left", self.left, np.zeros(3), self.left_valid, self.left_tracked, np.zeros(3))
         if self.send_latency:
             q.append((Topic.LATENCY, LatencyReport(
-                clock_offset=0.0, synced=True, total_p95=self.latency_p95, budget=0.1,
+                clock_offset=0.0, synced=True, total_p95=self.latency_p95, total_mean=self.latency_p95,
+                tracking_latency=0.03, budget=0.1,
                 budget_exceeded=self.budget_exceeded, stamp=self.t)))
         self.node.sub.queue = q + list(extra)
         self.out = []
@@ -272,7 +273,7 @@ def test_tracking_loss_far_away_keeps_moving_in_fallback():
 def lost_margin(rig, side, now=None):
     node = rig.node
     reason, last, captured = node.lost[side]
-    t_r = ssm_math.reaction_time(rig.latency_p95, node.rate_hz, node.ssm.command_latency)
+    t_r = node.reaction_time()
     return node.lost_hand_margin(last, captured, rig.t if now is None else now, node.capsules(rig.joints), t_r)
 
 
@@ -386,7 +387,7 @@ def test_latency_spike_falls_back_and_recovers():
     rig.latency_p95, rig.budget_exceeded = 0.08, False
     rig.run(rig.node.ssm.fallback_recovery_time + 3 * DT)
     assert rig.safety.mode == "normal"
-    assert rig.safety.protective_distance == pytest.approx(normal_sp + 0.3 * 0.02, abs=2e-3)
+    assert rig.safety.protective_distance == pytest.approx(normal_sp, abs=2e-3)
 
 
 def test_stale_latency_report_falls_back():
@@ -826,3 +827,35 @@ def test_joint_hand_model_falls_back_to_the_palm_sphere_without_raw_joints():
     rig.node.hands.clear()
     centers, radii, c = rig.node.hand_spheres("right", state, rig.t)
     assert len(centers) == 1 and radii[0] == rig.node.ssm.hand_radius and c == rig.node.ssm.intrusion_distance
+
+
+def test_reaction_time_has_no_comm_or_processing(cfg):
+    rig = Rig()
+    rig.hand = rig.tool() + np.array([0.6, 0.0, 0.2])
+    rig.run(0.3)
+    assert rig.node.reaction_time() == pytest.approx(0.03 + 1 / rig.node.rate_hz + cfg.ssm.command_latency)
+    rig.latency_p95 = 0.11
+    rig.run(0.1)
+    assert rig.node.reaction_time() == pytest.approx(0.03 + 1 / rig.node.rate_hz + cfg.ssm.command_latency)
+
+
+def test_late_sample_raises_s_p_only_for_its_own_age():
+    rig = Rig()
+    offset = np.array([0.30, 0.0, 0.10])
+    rig.hand = rig.tool() + offset
+    rig.hand_vel = -0.2 * offset / np.linalg.norm(offset)
+    rig.run(0.5)
+    state, _ = rig.node.hand_states["right"]
+    fresh = rig.node.ssm_check(rig.t)[2]
+    late = HandState(**{**state.__dict__, "sample_age": 0.12})
+    rig.node.hand_states["right"] = (late, rig.t)
+    assert rig.node.sample_age(late, rig.t) == pytest.approx(0.12 + rig.t - state.stamp)
+    assert rig.node.ssm_check(rig.t)[2] > fresh
+
+
+def test_hand_faster_than_the_speed_cap_keeps_its_measured_speed(cfg):
+    s = cfg.ssm
+    fast = ssm_math.protective_distance_accel(1.5, 0.0, 0.1, 0.0, s, 0.0, 0.5)
+    at_cap = ssm_math.protective_distance_accel(s.hand_speed_max, 0.0, 0.1, 0.0, s, 0.0, 0.5)
+    tau = 0.1 + s.stopping_time
+    assert fast - at_cap >= (1.5 - s.hand_speed_max) * tau - 1e-9

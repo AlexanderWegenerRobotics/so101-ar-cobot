@@ -14,9 +14,12 @@ A negative comm mean means the Quest stamps are ahead of the PC clock: they are 
 predicted display time of the pose), so the real latency is underestimated. `NegativeCommWatch` turns that into a
 warning when it lasts.
 
-`total_p95 = tracking_latency + comm_p95 + processing_p95` is checked against the budget. The budget counts as
-exceeded while the clock is not synced or while comm or processing has no samples in the window, so the
-supervisor starts in fallback and only leaves it on measured numbers.
+`total_mean = tracking_latency + comm_mean + processing_mean` (a moving average over the window) is checked against
+the budget, so a short spike doesn't send the supervisor to fallback; a lasting slowdown still does. Single late
+samples are handled where they matter: the supervisor uses each sample's own age in S_p, and max_sample_age marks a
+hand stale. `total_p95` is still reported and logged. The budget counts as exceeded while the clock is not synced
+or while comm or processing has no samples in the window, so the supervisor starts in fallback and only leaves it
+on measured numbers.
 """
 from collections import deque
 
@@ -70,15 +73,16 @@ class LatencyMonitor:
         synced = self.clock.synced(now)
         c_mean, c_p95, c_max, c_n = self.comm.stats(now)
         p_mean, p_p95, p_max, _ = self.processing.stats(now)
-        total = None
+        total = total_mean = None
         if c_p95 is not None and p_p95 is not None:
             total = lc.tracking_latency + c_p95 + p_p95
-        exceeded = not synced or total is None or total > lc.budget
+            total_mean = lc.tracking_latency + c_mean + p_mean
+        exceeded = not synced or total_mean is None or total_mean > lc.budget
         return LatencyReport(
             clock_offset=self.clock.offset, synced=synced, rtt=self.clock.last_rtt,
             comm_mean=c_mean, comm_p95=c_p95, comm_max=c_max,
             processing_mean=p_mean, processing_p95=p_p95, processing_max=p_max,
-            tracking_latency=lc.tracking_latency, total_p95=total, budget=lc.budget, budget_exceeded=exceeded,
+            tracking_latency=lc.tracking_latency, total_p95=total, total_mean=total_mean, budget=lc.budget, budget_exceeded=exceeded,
             window=lc.window, samples=c_n, stamp=now)
 
 
