@@ -84,6 +84,49 @@ profiles:
       - node: controls.node:ArmController
         params: {backend: real, gripper_speed: 300, gripper_settle: 0.25}
 
+  real_quest:   # the real SO-101 with the Quest: hands from the headset (robot frame from the base plate QR codes),
+                # supervisor, cubes from the RealSense over the table (it finds its pose from the same QR codes at
+                # start, so all three must be in view). No sim. Task speed 0.15: the supervisor's stopping values
+                # were measured at that speed
+    nodes:
+      - node: perception.node:ObjectPublisher
+        params: {source: apriltag, camera: real}
+      - node: supervisor.node:SafetySupervisor
+        params: {ssm: {active_hand: right}}
+      - node: controls.node:ArmController
+        params: {backend: real, gripper_speed: 300, gripper_settle: 0.25}
+      - node: hardware.workspace:WorkspacePublisher
+      - node: estimation.node:HandStateEstimator
+      - node: task.node:TaskManager
+        params: {autostart: false, alpha: 0.5, speed: 0.15}   # waits for Go on the wrist menu
+      - node: interfaces.quest_bridge:QuestBridge
+
+  real_quest_wrist:   # real_quest with the webcam on the gripper instead of the RealSense: cubes are only updated
+                      # while the arm stands still
+    nodes:
+      - node: perception.node:WristObjectPublisher
+        params: {camera: opencv, image_path: logs/wrist_camera.png}
+      - node: supervisor.node:SafetySupervisor
+        params: {ssm: {active_hand: right}}
+      - node: controls.node:ArmController
+        params: {backend: real, gripper_speed: 300, gripper_settle: 0.25}
+      - node: hardware.workspace:WorkspacePublisher
+      - node: estimation.node:HandStateEstimator
+      - node: task.node:TaskManager
+        params: {autostart: false, alpha: 0.5, speed: 0.15}
+      - node: interfaces.quest_bridge:QuestBridge
+
+  real_quest_nocubes:   # arm, supervisor and Quest hands only, no camera and no task: drive the arm with
+                        # python -m controls.demo and check that your hand slows and stops it
+    nodes:
+      - node: supervisor.node:SafetySupervisor
+        params: {ssm: {active_hand: right}}
+      - node: controls.node:ArmController
+        params: {backend: real, gripper_speed: 300, gripper_settle: 0.25}
+      - node: hardware.workspace:WorkspacePublisher
+      - node: estimation.node:HandStateEstimator
+      - node: interfaces.quest_bridge:QuestBridge
+
   measure:
     sim: {viewer: false}
     nodes:

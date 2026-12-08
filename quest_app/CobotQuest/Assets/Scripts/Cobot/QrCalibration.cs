@@ -1,0 +1,290 @@
+using System.Collections.Generic;
+using UnityEngine;
+#if UNITY_ANDROID && !UNITY_EDITOR
+using UnityEngine.Android;
+#endif
+
+namespace Cobot
+{
+    // Places the robot base frame (WorldAnchor) from the QR codes on the base plate. The headset tracks the codes,
+    // their centers are averaged, and QrFit finds the level pose that puts the codes where config/world_markers.yaml
+    // says they are. Once it fits it locks, and A no longer moves the frame. B scans again.
+    // Green squares show where the codes should be: after the lock they must sit on the printed codes.
+    public class QrCalibration : MonoBehaviour
+    {
+        public static QrCalibration Instance { get; private set; }
+        public bool Locked { get; private set; }
+
+        // config/world_markers.yaml, base frame (x forward, y left, z up), code centers and code size
+        static readonly (string payload, Vector3 pos, float size)[] Markers =
+        {
+            ("so101-W1", new Vector3(0.0111f, 0.0915f, 0.0034f), 0.0504f),
+            ("so101-W2", new Vector3(0.0111f, -0.0915f, 0.0034f), 0.0504f),
+            ("so101-W3", new Vector3(0.1116f, 0.0f, 0.0034f), 0.042f),
+        };
+
+        const int Window = 40;
+        const int MinSamples = 20;
+        const int MinMarkers = 2;
+        const float WaitForAll = 3f;
+        const float MaxRms = 0.015f;
+        const float SampleInterval = 0.1f;
+        const float FetchInterval = 1f;
+
+        WorldAnchor anchor;
+        Camera cam;
+        OVRAnchor.Tracker tracker;
+        bool trackerReady, fetching, permissionAsked;
+        float nextFetch, nextSample, eligibleSince = -1f;
+        readonly List<OVRAnchor> trackables = new();
+        readonly Dictionary<string, Queue<Vector3>> samples = new();
+        readonly HashSet<System.Guid> enabling = new();
+        TextMesh label;
+        string status = "QR: starting";
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void Install()
+        {
+            var a = FindAnyObjectByType<WorldAnchor>();
+            if (a != null && a.GetComponent<QrCalibration>() == null)
+                a.gameObject.AddComponent<QrCalibration>();
+        }
+
+        void Awake()
+        {
+            Instance = this;
+            anchor = GetComponent<WorldAnchor>();
+        }
+
+        void Start()
+        {
+            cam = Camera.main;
+            MakeGhosts();
+            MakeLabel();
+        }
+
+        void OnDestroy()
+        {
+            tracker?.Dispose();
+        }
+
+        void Update()
+        {
+            if (OVRInput.GetDown(OVRInput.Button.Two))
+                Rescan();
+
+            if (!trackerReady)
+            {
+                StartTracker();
+            }
+            else if (!Locked)
+            {
+                if (Time.unscaledTime >= nextFetch && !fetching)
+                    Fetch();
+                if (Time.unscaledTime >= nextSample)
+                {
+                    nextSample = Time.unscaledTime + SampleInterval;
+                    Sample();
+                    TryLock();
+                }
+            }
+
+            if (label != null)
+            {
+                label.text = status;
+                if (cam != null)
+                    label.transform.rotation = Quaternion.LookRotation(label.transform.position - cam.transform.position);
+            }
+        }
+
+        public void Rescan()
+        {
+            Locked = false;
+            samples.Clear();
+            eligibleSince = -1f;
+            status = "QR: scanning, look at the base plate";
+        }
+
+        bool HasPermission()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (Permission.HasUserAuthorizedPermission(OVRPermissionsRequester.ScenePermission))
+                return true;
+            if (!permissionAsked)
+            {
+                permissionAsked = true;
+                Permission.RequestUserPermission(OVRPermissionsRequester.ScenePermission);
+            }
+            status = "QR: allow spatial data in the dialog";
+            return false;
+#else
+            return true;
+#endif
+        }
+
+        bool starting;
+
+        async void StartTracker()
+        {
+            if (starting || !HasPermission())
+                return;
+            starting = true;
+            if (!OVRAnchor.TrackerConfiguration.QRCodeTrackingSupported)
+            {
+                status = "QR tracking not supported here, place with A";
+                return;
+            }
+            tracker = new OVRAnchor.Tracker();
+            var result = await tracker.ConfigureAsync(new OVRAnchor.TrackerConfiguration { QRCodeTrackingEnabled = true });
+            if (!result.Success || !tracker.Configuration.QRCodeTrackingEnabled)
+            {
+                status = $"QR tracker failed ({result.Status}), place with A";
+                Debug.LogWarning($"[QrCalibration] configure failed: {result.Status}");
+                return;
+            }
+            trackerReady = true;
+            status = "QR: scanning, look at the base plate";
+        }
+
+        async void Fetch()
+        {
+            fetching = true;
+            nextFetch = Time.unscaledTime + FetchInterval;
+            var found = new List<OVRAnchor>();
+            var result = await tracker.FetchTrackablesAsync(found);
+            if (result.Success)
+            {
+                trackables.Clear();
+                trackables.AddRange(found);
+            }
+            fetching = false;
+        }
+
+        void Sample()
+        {
+            if (cam == null)
+                cam = Camera.main;
+            foreach (var t in trackables)
+            {
+                if (!t.TryGetComponent<OVRMarkerPayload>(out var payload) || !payload.IsEnabled)
+                    continue;
+                var text = payload.AsString();
+                if (IndexOf(text) < 0)
+                    continue;
+                if (!t.TryGetComponent<OVRLocatable>(out var loc))
+                    continue;
+                if (!loc.IsEnabled)
+                {
+                    if (enabling.Add(t.Uuid))
+                        EnableLocatable(loc, t.Uuid);
+                    continue;
+                }
+                if (!loc.TryGetSceneAnchorPose(out var pose) || !pose.IsPositionTracked || cam == null)
+                    continue;
+                var world = pose.ComputeWorldPosition(cam);
+                if (!world.HasValue)
+                    continue;
+                if (!samples.TryGetValue(text, out var q))
+                    samples[text] = q = new Queue<Vector3>();
+                q.Enqueue(world.Value);
+                while (q.Count > Window)
+                    q.Dequeue();
+            }
+        }
+
+        async void EnableLocatable(OVRLocatable loc, System.Guid id)
+        {
+            await loc.SetEnabledAsync(true);
+            enabling.Remove(id);
+        }
+
+        void TryLock()
+        {
+            var local = new List<double[]>();
+            var world = new List<double[]>();
+            var seen = new List<string>();
+            foreach (var m in Markers)
+            {
+                if (!samples.TryGetValue(m.payload, out var q) || q.Count < MinSamples)
+                    continue;
+                var mean = Vector3.zero;
+                foreach (var p in q)
+                    mean += p / q.Count;
+                var l = BaseFrame.ToUnity(m.pos.x, m.pos.y, m.pos.z);
+                local.Add(new double[] { l.x, l.y, l.z });
+                world.Add(new double[] { mean.x, mean.y, mean.z });
+                seen.Add(m.payload.Substring(6));
+            }
+            var seenText = seen.Count > 0 ? string.Join(" ", seen) : "none";
+            if (local.Count < MinMarkers)
+            {
+                eligibleSince = -1f;
+                status = $"QR: scanning, have {seenText}";
+                return;
+            }
+            if (!QrFit.Solve(local.ToArray(), world.ToArray(), out var yaw, out var t, out var rms))
+                return;
+            if (rms > MaxRms)
+            {
+                status = $"QR: {seenText} do not fit ({rms * 1000:F0} mm), check the stickers";
+                eligibleSince = -1f;
+                return;
+            }
+            if (eligibleSince < 0f)
+                eligibleSince = Time.unscaledTime;
+            if (local.Count < Markers.Length && Time.unscaledTime - eligibleSince < WaitForAll)
+            {
+                status = $"QR: have {seenText}, looking for the rest";
+                return;
+            }
+            anchor.SetPose(new Vector3((float)t[0], (float)t[1], (float)t[2]), Quaternion.Euler(0f, (float)yaw, 0f));
+            Locked = true;
+            status = $"QR locked: {seenText}, fit {rms * 1000:F1} mm (B: scan again)";
+            Debug.Log($"[QrCalibration] {status}, pos {anchor.transform.position:F3}, yaw {yaw:F1}");
+        }
+
+        static int IndexOf(string payload)
+        {
+            for (var i = 0; i < Markers.Length; i++)
+                if (Markers[i].payload == payload)
+                    return i;
+            return -1;
+        }
+
+        void MakeGhosts()
+        {
+            var mat = new Material(Shader.Find("Sprites/Default")) { color = new Color(0.2f, 1f, 0.3f, 0.9f) };
+            foreach (var m in Markers)
+            {
+                var go = new GameObject($"QrGhost {m.payload}");
+                go.transform.SetParent(transform, false);
+                go.transform.localPosition = BaseFrame.ToUnity(m.pos.x, m.pos.y, m.pos.z) + Vector3.up * 0.001f;
+                var lr = go.AddComponent<LineRenderer>();
+                lr.useWorldSpace = false;
+                lr.loop = true;
+                lr.positionCount = 4;
+                lr.widthMultiplier = 0.002f;
+                lr.sharedMaterial = mat;
+                var h = m.size / 2f;
+                lr.SetPositions(new[]
+                {
+                    new Vector3(-h, 0f, -h), new Vector3(-h, 0f, h), new Vector3(h, 0f, h), new Vector3(h, 0f, -h),
+                });
+            }
+        }
+
+        void MakeLabel()
+        {
+            var go = new GameObject("QrStatus");
+            go.transform.SetParent(transform, false);
+            go.transform.localPosition = BaseFrame.ToUnity(0.0f, 0.0f, 0.30f);
+            label = go.AddComponent<TextMesh>();
+            label.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            go.GetComponent<MeshRenderer>().sharedMaterial = label.font.material;
+            label.characterSize = 0.0015f;
+            label.fontSize = 60;
+            label.anchor = TextAnchor.MiddleCenter;
+            label.color = Color.white;
+        }
+    }
+}

@@ -54,13 +54,15 @@ namespace Cobot
         public void SetTableHeight(float height)
         {
             tableHeight = height;
+            if (QrCalibration.Instance != null && QrCalibration.Instance.Locked)
+                return;
             var p = transform.position;
             transform.position = new Vector3(p.x, FloorY() + tableHeight, p.z);
         }
 
         public void PlaceInFrontOfUser()
         {
-            if (head == null)
+            if (head == null || (QrCalibration.Instance != null && QrCalibration.Instance.Locked))
                 return;
             var forward = head.forward;
             forward.y = 0f;
