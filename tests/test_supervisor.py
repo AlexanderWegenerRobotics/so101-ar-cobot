@@ -207,7 +207,7 @@ def test_head_on_approach_stops_earlier_when_faster():
 
 
 def catch_up(legacy, trail=0.38, omega=60.0, seconds=1.6, accel=False):
-    rig = Rig(ssm={"enabled": not legacy, **({} if accel else HELD)})
+    rig = Rig(ssm={"enabled": not legacy, "hand_model": "palm_sphere", **({} if accel else HELD)})
     axis = rig.node.kin.pan_axis.copy()
     axis[2] = 0.0
     tip0 = rig.tool()
@@ -784,3 +784,45 @@ def test_catch_up_with_bounded_hand_acceleration_stops():
     can't count on the hand keeping its speed, so it stops (the price of the bound)."""
     states = catch_up(legacy=False, accel=True)
     assert any(s.stop for s in states)
+
+
+def test_hand_geometry_spheres_and_forearm(cfg):
+    joints = np.zeros((26, 3))
+    joints[HAND_JOINTS.index("middle_metacarpal")] = [0.05, 0.0, 0.0]
+    centers, radii = ssm_math.hand_geometry(joints, cfg.ssm)
+    forearm = centers[26:]
+    assert len(centers) == len(radii) > 26
+    assert radii[HAND_JOINTS.index("palm")] == cfg.ssm.palm_radius
+    assert np.allclose(forearm[:, 1:], 0.0) and forearm[:, 0].min() == pytest.approx(-cfg.ssm.forearm_length)
+    assert np.diff(np.sort(forearm[:, 0])).max() <= cfg.ssm.forearm_radius + 1e-9
+    flat, flat_r = ssm_math.hand_geometry(np.zeros((26, 3)), cfg.ssm)
+    assert len(flat) == 26 and len(flat_r) == 26
+
+
+def test_clearance_is_sphere_surface_to_capsule_surface():
+    d = ssm_math.clearance(np.array([[0.0, 0.3, 0.0], [0.0, 0.1, 0.0]]), np.array([0.05, 0.02]),
+                           [(np.array([-1.0, 0, 0]), np.array([1.0, 0, 0]))], 0.03)
+    assert d == pytest.approx(0.1 - 0.02 - 0.03)
+
+
+def test_joint_hand_model_stops_closer_than_the_palm_sphere():
+    gaps = {}
+    for model in ("joints", "palm_sphere"):
+        rig = Rig(ssm={**HELD, "hand_model": model})
+        first_stop(rig, 0.3)
+        gaps[model] = float(np.linalg.norm(rig.hand - rig.tool()))
+    s = load_ssm_config()
+    gain = (s.hand_radius - s.palm_radius) + (s.intrusion_distance - s.joint_intrusion_distance)
+    assert gaps["joints"] == pytest.approx(gaps["palm_sphere"] - gain, abs=0.02)
+
+
+def test_joint_hand_model_falls_back_to_the_palm_sphere_without_raw_joints():
+    rig = Rig(ssm={"hand_model": "joints"})
+    rig.hand = rig.tool() + np.array([0.0, 0.0, 0.3])
+    rig.run(0.3)
+    state, _ = rig.node.hand_states["right"]
+    centers, radii, c = rig.node.hand_spheres("right", state, rig.t)
+    assert len(centers) == 26 and c == rig.node.ssm.joint_intrusion_distance
+    rig.node.hands.clear()
+    centers, radii, c = rig.node.hand_spheres("right", state, rig.t)
+    assert len(centers) == 1 and radii[0] == rig.node.ssm.hand_radius and c == rig.node.ssm.intrusion_distance

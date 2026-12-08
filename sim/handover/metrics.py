@@ -12,7 +12,7 @@ Sim only (ground truth or sim bookkeeping), seconds unless named otherwise:
   arm_status_<s>_s   arm/state status idle / stopped / moving inside the window (the controller's view)
   mode_<m>_s         time per supervisor mode inside the window
   reach_to_release_s hand at the handover point to gripper open (dwell + gripper), from the sim hand's events
-  min_clearance_m    true palm sphere to arm link capsules, minus hand_radius and link_radius
+  min_clearance_m    true hand to arm link capsules (ssm.hand_model: joint and forearm spheres, or the palm sphere)
   min_clearance_moving_m  the same, only while the arm moves (any joint above standstill_joint_speed)
   contact_moving_s   time with clearance < 0 while the arm moves (should be 0)
   est_rmse_mm, est_valid_fraction, clock_offset_err_ms, budget_exceeded_fraction, comm_*_ms, hand_*  estimator and
@@ -26,6 +26,8 @@ import numpy as np
 
 from controls.kinematics import ARM_JOINTS
 from interfaces.messages import ArmState, HandState, LatencyReport, TaskState, Topic
+from supervisor.ssm import clearance as ssm_clearance
+from supervisor.ssm import hand_geometry
 from task.metrics import METRIC_FIELDS, SafetyEpisodes, episode_totals
 
 ARM_BODIES = ["upper_arm", "lower_arm", "wrist", "gripper", "moving_jaw_so101_v1"]
@@ -108,7 +110,11 @@ class MetricsCollector:
         segs, tool = self.arm_geometry()
         palm = self.driver.palm
         tracked = self.driver.tracked(t)
-        clearance = min(segment_distance(palm, a, b) for a, b in segs) - self.ssm.hand_radius - self.link_radius
+        if self.ssm.hand_model == "joints":
+            centers, radii = hand_geometry(self.driver.joints_for(palm), self.ssm)
+        else:
+            centers, radii = palm[None, :], np.array([self.ssm.hand_radius])
+        clearance = ssm_clearance(centers, radii, segs, self.link_radius)
         speed = 0.0 if self.last_tool is None else float(np.linalg.norm(tool - self.last_tool)) / self.dt
         self.last_tool = tool
         qvel = np.degrees(np.abs(self.world.data.qvel[self.dofs]))

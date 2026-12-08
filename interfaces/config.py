@@ -80,8 +80,16 @@ class SsmConfig:
     hand_speed_max: float = 0.5
     hand_speed_error: float = 0.0
     arm_accel: float = 3.0
+    hand_model: str = "joints"
+    joint_radius: float = 0.015
+    palm_radius: float = 0.04
+    forearm_length: float = 0.25
+    forearm_radius: float = 0.05
+    joint_intrusion_distance: float = 0.02
 
     def __post_init__(self):
+        if self.hand_model not in ("joints", "palm_sphere"):
+            raise ValueError(f"ssm.hand_model must be joints or palm_sphere, not {self.hand_model!r}")
         if self.lost_hand_model not in ("reachable_set", "fallback"):
             raise ValueError(f"ssm.lost_hand_model must be reachable_set or fallback, not {self.lost_hand_model!r}")
         if self.active_hand not in ("both", "left", "right"):

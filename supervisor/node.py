@@ -66,6 +66,7 @@ ARM_BODIES = ["upper_arm", "lower_arm", "wrist", "gripper", "moving_jaw_so101_v1
 PASS_IN_STOP = ("gripper", "stop")
 FINGERTIPS = [HAND_JOINTS.index("thumb_tip"), HAND_JOINTS.index("index_tip")]
 PALM = HAND_JOINTS.index("palm")
+PRUNE = 0.15
 
 
 def load_config(params=None):
@@ -113,6 +114,7 @@ class SafetySupervisor(Node):
         self.hysteresis = c["hysteresis"]
         self.radii = c["link_radius"] + c["finger_radius"]
         self.ssm_radii = c["link_radius"] + self.ssm.hand_radius
+        self.link_radius = c["link_radius"]
         self.hand_speed = c["hand_speed"]
         self.arm_max_age = c["arm_max_age"]
         self.enabled = c["enabled"]
@@ -281,25 +283,43 @@ class SafetySupervisor(Node):
             state, _ = self.hand_states[side]
             if self.invalid_reason(state):
                 continue
-            p, v = self.hand_now(state, now), np.asarray(state.velocity, float)
+            v = np.asarray(state.velocity, float)
+            centers, radii, intrusion = self.hand_spheres(side, state, now)
             for a, b, body in caps:
-                q = ssm_math.closest_point_on_segment(a, b, p)
-                sep = ssm_math.separation(p, v, q, self.point_velocity(q, body), self.ssm_radii)
-                z_d = self.ssm.sigma_factor * (state.position_std(sep.direction) if sep.direction.any()
-                                               else state.position_std())
-                if self.ssm.hand_accel_max > 0:
-                    s_p = ssm_math.protective_distance_accel(
-                        sep.hand_speed, sep.arm_speed, t_r, max(now - state.stamp, 0.0), self.ssm, z_d,
-                        self.cfg["arm_speed"], max(now - self.arm_time, 0.0))
-                else:
-                    s_p = ssm_math.protective_distance(sep.hand_speed, sep.arm_speed, t_r, self.ssm, z_d)
-                margin = sep.distance - s_p
-                if best is None or margin < best[0]:
-                    best = (margin, sep.distance, s_p, sep.closing_speed, state.recv_stamp, "")
+                d = ssm_math.segment_distances(a, b, centers) - radii
+                for i in np.flatnonzero(d <= d.min() + PRUNE):
+                    p = centers[i]
+                    q = ssm_math.closest_point_on_segment(a, b, p)
+                    sep = ssm_math.separation(p, v, q, self.point_velocity(q, body), self.link_radius + radii[i])
+                    z_d = self.ssm.sigma_factor * (state.position_std(sep.direction) if sep.direction.any()
+                                                   else state.position_std())
+                    if self.ssm.hand_accel_max > 0:
+                        s_p = ssm_math.protective_distance_accel(
+                            sep.hand_speed, sep.arm_speed, t_r, max(now - state.stamp, 0.0), self.ssm, z_d,
+                            self.cfg["arm_speed"], max(now - self.arm_time, 0.0), intrusion)
+                    else:
+                        s_p = ssm_math.protective_distance(sep.hand_speed, sep.arm_speed, t_r, self.ssm, z_d,
+                                                           intrusion)
+                    margin = sep.distance - s_p
+                    if best is None or margin < best[0]:
+                        best = (margin, sep.distance, s_p, sep.closing_speed, state.recv_stamp, "")
         return best
 
+    def hand_spheres(self, side, state, now):
+        """(centers, radii, intrusion distance C) of a valid hand: with ssm.hand_model joints the newest raw joints
+        moved along with the filtered palm (latency compensated like the palm) plus the forearm, see
+        ssm.hand_geometry; the palm sphere of ssm.hand_radius with ssm.intrusion_distance otherwise, or when no recent
+        raw sample with all joints is there."""
+        palm = self.hand_now(state, now)
+        raw = self.hands.get(side)
+        if (self.ssm.hand_model == "joints" and raw is not None and len(raw[0]) == len(HAND_JOINTS)
+                and now - raw[1] <= self.tracking.validity.max_sample_age + 1.0 / self.rate_hz):
+            centers, radii = ssm_math.hand_geometry(raw[0] + (palm - raw[0][PALM]), self.ssm)
+            return centers, radii, self.ssm.joint_intrusion_distance
+        return palm[None, :], np.array([self.ssm.hand_radius]), self.ssm.intrusion_distance
+
     def hand_arm_distance(self, now):
-        """Smallest palm sphere to arm capsule surface distance over the valid hands (for the log in the stopped
+        """Smallest hand (hand_spheres) to arm capsule surface distance over the valid hands (for the log in the stopped
         modes, where no S_p is used), None without a valid hand."""
         if self.arm_state is None:
             return None
@@ -308,10 +328,9 @@ class SafetySupervisor(Node):
         for side, (state, _) in self.hand_states.items():
             if not self.fresh(state, now) or self.invalid_reason(state):
                 continue
-            p = self.hand_now(state, now)
-            for a, b, _ in caps:
-                d = float(np.linalg.norm(ssm_math.closest_point_on_segment(a, b, p) - p)) - self.ssm_radii
-                best = d if best is None else min(best, d)
+            centers, radii, _ = self.hand_spheres(side, state, now)
+            d = ssm_math.clearance(centers, radii, [(a, b) for a, b, _ in caps], self.link_radius)
+            best = d if best is None else min(best, d)
         return best
 
     def handover_hands(self, now):

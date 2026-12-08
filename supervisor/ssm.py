@@ -23,6 +23,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from interfaces.messages import HAND_JOINTS
+
+PALM = HAND_JOINTS.index("palm")
+WRIST = HAND_JOINTS.index("wrist")
+MIDDLE_METACARPAL = HAND_JOINTS.index("middle_metacarpal")
+
 
 def closest_point_on_segment(a, b, p):
     a, b, p = (np.asarray(x, float) for x in (a, b, p))
@@ -30,6 +36,37 @@ def closest_point_on_segment(a, b, p):
     n = float(ab @ ab)
     t = 0.0 if n < 1e-12 else float(np.clip((p - a) @ ab / n, 0.0, 1.0))
     return a + t * ab
+
+
+def hand_geometry(joints, ssm):
+    """Spheres (centers, radii) for one tracked hand (ssm.hand_model joints): every joint with joint_radius, the
+    palm joint with palm_radius, and the forearm as spheres of forearm_radius from the wrist back along
+    middle_metacarpal -> wrist for forearm_length (the Quest tracks no forearm, so it is extrapolated)."""
+    joints = np.asarray(joints, float)
+    radii = np.full(len(joints), ssm.joint_radius)
+    radii[PALM] = ssm.palm_radius
+    back = joints[WRIST] - joints[MIDDLE_METACARPAL]
+    n = float(np.linalg.norm(back))
+    if n < 1e-6 or ssm.forearm_length <= 0:
+        return joints, radii
+    count = int(np.ceil(ssm.forearm_length / ssm.forearm_radius)) + 1
+    s = np.linspace(0.0, ssm.forearm_length, count)
+    forearm = joints[WRIST] + s[:, None] * (back / n)
+    return np.vstack([joints, forearm]), np.concatenate([radii, np.full(count, ssm.forearm_radius)])
+
+
+def segment_distances(a, b, points):
+    """Distance of each point to the segment a-b."""
+    a, b, points = (np.asarray(x, float) for x in (a, b, points))
+    ab = b - a
+    n = float(ab @ ab)
+    t = np.zeros(len(points)) if n < 1e-12 else np.clip((points - a) @ ab / n, 0.0, 1.0)
+    return np.linalg.norm(a + t[:, None] * ab - points, axis=1)
+
+
+def clearance(centers, radii, segments, link_radius):
+    """Smallest sphere surface to link capsule surface distance."""
+    return float(min((segment_distances(a, b, centers) - radii).min() for a, b in segments)) - link_radius
 
 
 def reaction_time(latency, rate_hz, command_latency):
@@ -61,10 +98,11 @@ def separation(hand_pos, hand_vel, arm_point, arm_vel, radii):
     return Separation(n - radii, u, arm_point, float(hand_vel @ u), float(-arm_vel @ u))
 
 
-def protective_distance(hand_speed, arm_speed, t_react, ssm, z_d):
+def protective_distance(hand_speed, arm_speed, t_react, ssm, z_d, intrusion=None):
     v_c = max(hand_speed + arm_speed, ssm.human_speed_min)
     v_h = max(hand_speed, ssm.human_speed_min)
-    return (v_c * t_react + v_h * ssm.stopping_time + ssm.stopping_distance + ssm.intrusion_distance
+    c = ssm.intrusion_distance if intrusion is None else intrusion
+    return (v_c * t_react + v_h * ssm.stopping_time + ssm.stopping_distance + c
             + z_d + ssm.robot_position_uncertainty)
 
 
@@ -77,7 +115,8 @@ def reach(v, t, a_max, v_max):
     return max(d, 0.0)
 
 
-def protective_distance_accel(hand_speed, arm_speed, t_react, age, ssm, z_d, arm_speed_max, arm_age=0.0):
+def protective_distance_accel(hand_speed, arm_speed, t_react, age, ssm, z_d, arm_speed_max, arm_age=0.0,
+                              intrusion=None):
     """S_p with the hand's acceleration bounded instead of its measured speed held (ssm.hand_accel_max > 0).
 
     tau = age + T_r + T_s is the time from the hand measurement to the arm standing still. The hand's reach over tau
@@ -88,8 +127,8 @@ def protective_distance_accel(hand_speed, arm_speed, t_react, age, ssm, z_d, arm
     v_h = hand_speed + ssm.hand_speed_error
     human = max(reach(v_h, tau, ssm.hand_accel_max, ssm.hand_speed_max) - hand_speed * age, 0.0)
     robot = reach(arm_speed, arm_age + t_react, ssm.arm_accel, arm_speed_max)
-    return (human + robot + ssm.stopping_distance + ssm.intrusion_distance + z_d
-            + ssm.robot_position_uncertainty)
+    c = ssm.intrusion_distance if intrusion is None else intrusion
+    return human + robot + ssm.stopping_distance + c + z_d + ssm.robot_position_uncertainty
 
 
 def fallback_distance(fixed_s, arm_speed, ssm, budget, rate_hz):

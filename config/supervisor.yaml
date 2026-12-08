@@ -43,7 +43,17 @@ ssm:
   intrusion_distance: 0.05          # m, C: finger reach beyond the tracked palm sphere
   human_position_uncertainty: 0.05  # m, Z_d in fallback (no usable covariance)
   robot_position_uncertainty: 0.01  # m, Z_r
-  hand_radius: 0.10                 # m, palm sphere around HandState.position
+  hand_radius: 0.10                 # m, palm sphere around HandState.position (hand_model palm_sphere, lost hands)
+  # Hand geometry in SSM. joints: the 26 tracked joints (moved with the Kalman palm) as spheres plus the forearm,
+  # extrapolated from the wrist (the Quest tracks no forearm), with joint_intrusion_distance as C because the
+  # fingertips are tracked. palm_sphere: one hand_radius sphere around the palm with intrusion_distance (the
+  # behavior before Dec 8). Lost hands (reachable set) and the fallback always use the palm sphere.
+  hand_model: joints                # joints | palm_sphere
+  joint_radius: 0.015               # m, finger joints
+  palm_radius: 0.04                 # m, palm joint (covers the palm between the metacarpals)
+  forearm_length: 0.25              # m, wrist back toward the elbow
+  forearm_radius: 0.05              # m
+  joint_intrusion_distance: 0.02    # m, C with hand_model joints: finger joint tracking error
   slow_buffer: 0.10                 # m, slow down between S_p and S_p + slow_buffer
   hysteresis: 0.06                  # m, above tracking_error (see hysteresis above)
   fallback_recovery_time: 0.5       # s, conditions must be fine this long before leaving FALLBACK
