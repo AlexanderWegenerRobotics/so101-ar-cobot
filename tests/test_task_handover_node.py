@@ -342,3 +342,34 @@ def test_switching_to_handover_while_paused_does_not_crash(tmp_path, monkeypatch
     pump(n, (Topic.OPERATOR_COMMAND, OperatorCommand(kind="set_scenario", mode="handover")))
     pump(n)
     assert n.scenario == "handover" and n.metrics.waiting_for() == []
+
+
+@pytest.fixture
+def sorting(tmp_path, monkeypatch):
+    cubes = {11: Cube(11, "red", "cube", "red", 0.03, 0.05, True, ""),
+             12: Cube(12, "blue", "cube", "blue", 0.03, 0.05, True, "")}
+    bins = {1: Bin(1, "red bin", "red"), 2: Bin(2, "blue bin", "blue")}
+    monkeypatch.setattr(node_mod, "load_objects", lambda: (cubes, bins))
+    n = node_mod.TaskManager(scenario="sorting", autostart=True, alpha=0.0, idle_home_delay=60.0, settle_time=0.0,
+                             metrics_dir=str(tmp_path / "run"))
+    n.pub, n.sub = Pub(), Sub()
+    n.setup()
+    n.trials.path = tmp_path / "trials.csv"
+    return n
+
+
+def test_cube_selected_for_the_robot_is_not_planned_back_to_the_human(sorting):
+    n = sorting
+    pump(n, (Topic.OBJECTS, objects()))
+    assert n.plan is not None and {a.owner for a in n.plan.assignments.values()} == {"human"}
+    pump(n, (Topic.OPERATOR_COMMAND, OperatorCommand(kind="select_object", tag_id=12)))
+    pump(n, (Topic.OBJECTS, objects()))
+    assert n.tracks[12].lock == "robot"
+    owner_12 = n.plan.assignments[12].owner if 12 in n.plan.assignments else "robot"
+    assert owner_12 == "robot" and (n.job is None or n.job.tag == 12)
+    n.tracks[12].failures = n.max_failures
+    if n.job is not None:
+        n._abort_job("test")
+    n.dirty = "test"
+    pump(n, (Topic.OBJECTS, objects()))
+    assert n.plan.assignments[12].owner == "human"

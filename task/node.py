@@ -15,7 +15,9 @@ stop, release, retreat, all following the supervisor's mode. task/metrics.py log
 
 Operator commands (operator/command): start, pause, set_mode (auto, paused, teleop), set_scenario (mode sorting /
 handover), assign (tag_id, owner robot / human / null to clear), select_object (tag_id: robot does it next, or in
-handover brings it), cancel (clear all operator assignments and waiting requests), set_alpha (value), replan.
+handover brings it; in sorting the cube is also locked to the robot, so the planner never gives it back to the human,
+unless the robot can't do it, e.g. after max_failures), cancel (clear all operator assignments and waiting requests),
+set_alpha (value), replan.
 See task/README.md.
 """
 import math
@@ -334,7 +336,7 @@ class TaskManager(Node):
             if b is None:
                 continue
             jobs.append(Job(tag, tuple(tr.pos), tuple(b), robot_ok=ok, robot_reason=reason,
-                            lock=tr.lock, robot_first=tr.robot_first))
+                            lock=None if tr.lock == ROBOT and not ok else tr.lock, robot_first=tr.robot_first))
             tr.planned_pos = tr.pos.copy()
         self.reasons = reasons
         if self.scenario == HANDOVER:
@@ -848,7 +850,7 @@ class TaskManager(Node):
             if tr.status not in ("pending", "robot_active"):
                 self._say(f"tag {cmd.tag_id} is {tr.status.replace('_', ' ')}, nothing to assign")
                 return
-            tr.lock = None if k == "select_object" else owner if owner in (ROBOT, HUMAN) else None
+            tr.lock = owner if owner in (ROBOT, HUMAN) else None
             if k == "select_object":
                 for other in self.tracks.values():
                     other.robot_first = False

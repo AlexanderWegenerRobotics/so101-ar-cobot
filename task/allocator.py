@@ -270,7 +270,7 @@ class Allocator:
         h_start = human.busy_bin if human.busy_tag is not None else human.pos
         place = lambda pid, start: start if pid < 0 else jobs[pid].bin_pos
         can_r = [j.robot_ok and j.lock != HUMAN for j in jobs]
-        can_h = [j.lock != ROBOT for j in jobs]
+        can_h = [j.lock != ROBOT and not (j.robot_first and can_r[k]) for k, j in enumerate(jobs)]
         dur = {}
         for pid in range(-1, n):
             for k, j in enumerate(jobs):
