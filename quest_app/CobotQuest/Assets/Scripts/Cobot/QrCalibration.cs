@@ -15,6 +15,23 @@ namespace Cobot
         public static QrCalibration Instance { get; private set; }
         public bool Locked { get; private set; }
 
+        // With the real arm (no sim scene streamed) hands are sent as not tracked while the frame is not placed
+        // from the codes, so the supervisor treats them as lost instead of trusting a wrong frame
+        public static bool HoldHands => Instance != null && Instance.trackerReady && !Instance.frameValid &&
+                                        !Instance.SimScene;
+
+        bool frameValid;
+        WorldRenderer simWorld;
+        bool SimScene
+        {
+            get
+            {
+                if (simWorld == null)
+                    simWorld = FindFirstObjectByType<WorldRenderer>();
+                return simWorld != null && simWorld.SceneVersion != null;
+            }
+        }
+
         // config/world_markers.yaml, base frame (x forward, y left, z up), code centers and code size
         static readonly (string payload, Vector3 pos, float size)[] Markers =
         {
@@ -28,6 +45,7 @@ namespace Cobot
         const int MinMarkers = 2;
         const float WaitForAll = 10f;
         const float MaxRms = 0.008f;
+        const float MoveThreshold = 0.015f;
         const float SampleInterval = 0.1f;
         const float FetchInterval = 1f;
 
@@ -43,6 +61,7 @@ namespace Cobot
         TextMesh label;
         string status = "QR: starting";
         string lastStatus;
+        int corrections;
         string found = "no codes found";
         float lockedAt = -1f;
 
@@ -67,6 +86,33 @@ namespace Cobot
             MakeLabel();
         }
 
+        void OnEnable()
+        {
+            OVRManager.HMDMounted += OnTrackingReset;
+            OVRManager.TrackingAcquired += OnTrackingReset;
+            if (OVRManager.display != null)
+                OVRManager.display.RecenteredPose += OnTrackingReset;
+        }
+
+        void OnDisable()
+        {
+            OVRManager.HMDMounted -= OnTrackingReset;
+            OVRManager.TrackingAcquired -= OnTrackingReset;
+            if (OVRManager.display != null)
+                OVRManager.display.RecenteredPose -= OnTrackingReset;
+        }
+
+        void OnTrackingReset()
+        {
+            // the frame keeps its old world pose while the tracking space moved: start over with fresh samples, the
+            // frame follows as soon as the codes are seen again
+            samples.Clear();
+            frameValid = false;
+            Debug.Log("[QrCalibration] tracking reset (recenter, headset on, tracking back), look at the plate");
+            if (Locked)
+                status = "QR: tracking was reset, look at the plate (hands held back)";
+        }
+
         void OnDestroy()
         {
             tracker?.Dispose();
@@ -85,8 +131,10 @@ namespace Cobot
                     StartTracker();
                 }
             }
-            else if (!Locked)
+            else
             {
+                // keeps watching the codes after the lock: if the headset's tracking jumps (recenter, taking the
+                // headset off, lost tracking), the codes move against the frame and the frame follows them
                 if (Time.unscaledTime >= nextFetch && !fetching)
                     Fetch();
                 if (Time.unscaledTime >= nextSample)
@@ -116,6 +164,7 @@ namespace Cobot
         public void Rescan()
         {
             Locked = false;
+            frameValid = false;
             samples.Clear();
             reported.Clear();
             eligibleSince = -1f;
@@ -290,26 +339,59 @@ namespace Cobot
             if (local.Count < MinMarkers)
             {
                 eligibleSince = -1f;
-                status = $"QR: scanning, {found}";
+                if (!Locked)
+                    status = $"QR: scanning, {found}";
                 return;
             }
             if (!QrFit.Solve(local.ToArray(), world.ToArray(), out var yaw, out var t, out var rms))
                 return;
             if (rms > MaxRms)
             {
+                if (Locked)
+                    return;
                 status = $"QR: {seenText} do not fit ({rms * 1000:F0} mm), {Distances(local, world)}";
                 eligibleSince = -1f;
                 return;
             }
             if (eligibleSince < 0f)
                 eligibleSince = Time.unscaledTime;
-            if (local.Count < Markers.Length && Time.unscaledTime - eligibleSince < WaitForAll)
+            if (!Locked && local.Count < Markers.Length && Time.unscaledTime - eligibleSince < WaitForAll)
             {
                 status = $"QR: have {seenText}, looking for the rest";
                 return;
             }
-            anchor.SetPose(new Vector3((float)t[0], (float)t[1], (float)t[2]), Quaternion.Euler(0f, (float)yaw, 0f));
+            var newPos = new Vector3((float)t[0], (float)t[1], (float)t[2]);
+            var newRot = Quaternion.Euler(0f, (float)yaw, 0f);
+            if (Locked)
+            {
+                // largest move of a plate code between the current frame and the fresh fit
+                var shift = 0f;
+                foreach (var l in local)
+                {
+                    var p = new Vector3((float)l[0], (float)l[1], (float)l[2]);
+                    shift = Mathf.Max(shift, Vector3.Distance(anchor.transform.TransformPoint(p), newPos + newRot * p));
+                }
+                if (shift < MoveThreshold)
+                {
+                    if (!frameValid)
+                    {
+                        frameValid = true;
+                        status = $"QR locked, frame checked after the reset, fit {rms * 1000:F1} mm";
+                    }
+                    return;
+                }
+                anchor.SetPose(newPos, newRot);
+                samples.Clear();
+                frameValid = true;
+                corrections++;
+                status = $"QR locked, frame moved {shift * 1000:F0} mm and followed ({corrections}x), fit {rms * 1000:F1} mm";
+                Debug.Log($"[QrCalibration] {status}");
+                return;
+            }
+            anchor.SetPose(newPos, newRot);
+            samples.Clear();
             Locked = true;
+            frameValid = true;
             status = $"QR locked: {seenText}, fit {rms * 1000:F1} mm (B: scan again), {Distances(local, world)}";
             Debug.Log($"[QrCalibration] {status}, pos {anchor.transform.position:F3}, yaw {yaw:F1}");
         }

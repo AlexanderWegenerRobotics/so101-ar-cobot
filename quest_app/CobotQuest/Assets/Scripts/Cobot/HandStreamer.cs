@@ -156,7 +156,7 @@ namespace Cobot
             h.velocity.MaxSpeed = maxHandSpeed;
             var skeleton = h.skeleton;
             h.tracked = skeleton != null && skeleton.IsInitialized && skeleton.IsDataValid &&
-                        (h.hand == null || h.hand.IsTracked) && ReadJoints(h);
+                        (h.hand == null || h.hand.IsTracked) && !QrCalibration.HoldHands && ReadJoints(h);
             if (!h.tracked)
             {
                 h.velocity.Reset();
