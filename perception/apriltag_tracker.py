@@ -29,6 +29,9 @@ def build_registry(manifest):
     return registry
 
 
+LIFTED = 0.04   # m, a tag this far above its resting height is taken as lifted
+
+
 def point_at_height(origin, point, height):
     scale = (height - origin[2]) / (point[2] - origin[2])
     return origin + scale * (point - origin)
@@ -81,9 +84,15 @@ class AprilTagTracker:
         if tag_in_camera is None:
             return None
         tag_in_base = self.T_base_camera * tag_in_camera
-        x, y, _ = point_at_height(self.T_base_camera.pos, tag_in_base.pos, spec.tag_height)
         yaw = tag_in_base.yaw()
-        return Pose([x, y, spec.center_height], [np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)])
+        quat = [np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)]
+        if tag_in_base.pos[2] > spec.tag_height + LIFTED:
+            # lifted (in the gripper or a hand): the ray to the table plane would put it far behind its real place,
+            # so take the tag's own distance estimate, less exact but right in height
+            x, y, z = tag_in_base.pos
+            return Pose([x, y, z - (spec.tag_height - spec.center_height)], quat)
+        x, y, _ = point_at_height(self.T_base_camera.pos, tag_in_base.pos, spec.tag_height)
+        return Pose([x, y, spec.center_height], quat)
 
 
 def sim_check():
