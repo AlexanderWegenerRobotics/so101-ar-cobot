@@ -23,11 +23,11 @@ namespace Cobot
             ("so101-W3", new Vector3(0.1116f, 0.0f, 0.0034f), 0.042f),
         };
 
-        const int Window = 40;
-        const int MinSamples = 20;
+        const int Window = 60;
+        const int MinSamples = 30;
         const int MinMarkers = 2;
-        const float WaitForAll = 3f;
-        const float MaxRms = 0.015f;
+        const float WaitForAll = 10f;
+        const float MaxRms = 0.008f;
         const float SampleInterval = 0.1f;
         const float FetchInterval = 1f;
 
@@ -39,6 +39,7 @@ namespace Cobot
         readonly List<OVRAnchor> trackables = new();
         readonly Dictionary<string, Queue<Vector3>> samples = new();
         readonly HashSet<System.Guid> enabling = new();
+        readonly HashSet<string> reported = new();
         TextMesh label;
         string status = "QR: starting";
         string lastStatus;
@@ -116,6 +117,7 @@ namespace Cobot
         {
             Locked = false;
             samples.Clear();
+            reported.Clear();
             eligibleSince = -1f;
             status = "QR: scanning, look at the base plate";
         }
@@ -222,10 +224,27 @@ namespace Cobot
                     continue;
                 }
                 var world = pose.ComputeWorldPosition(cam);
-                if (!world.HasValue)
+                var rot = pose.ComputeWorldRotation(cam);
+                if (!world.HasValue || !rot.HasValue)
                 {
                     payloads.Add($"{name} not located");
                     continue;
+                }
+                // The anchor need not sit on the code's center: take the center of the code's 2D bounds, which
+                // lie in the anchor's xy plane (the runtime enables them on QR trackables)
+                var box = new Rect(0f, 0f, 0f, 0f);
+                var hasBox = false;
+                if (t.TryGetComponent<OVRBounded2D>(out var bounds) && bounds.IsEnabled)
+                {
+                    try { box = bounds.BoundingBox; hasBox = true; }
+                    catch (System.InvalidOperationException) { }
+                }
+                if (hasBox)
+                    world = world.Value + rot.Value * new Vector3(box.center.x, box.center.y, 0f);
+                if (!reported.Contains(text))
+                {
+                    reported.Add(text);
+                    Debug.Log(!hasBox ? $"[QrCalibration] {name} has no bounds, using the anchor position" : $"[QrCalibration] {name} bounds center ({box.center.x * 1000:F1}, {box.center.y * 1000:F1}) mm, size {box.width * 1000:F1} x {box.height * 1000:F1} mm, plate code {Markers[IndexOf(text)].size * 1000:F1} mm");
                 }
                 if (!samples.TryGetValue(text, out var q))
                     samples[text] = q = new Queue<Vector3>();
@@ -282,7 +301,7 @@ namespace Cobot
             }
             anchor.SetPose(new Vector3((float)t[0], (float)t[1], (float)t[2]), Quaternion.Euler(0f, (float)yaw, 0f));
             Locked = true;
-            status = $"QR locked: {seenText}, fit {rms * 1000:F1} mm (B: scan again)";
+            status = $"QR locked: {seenText}, fit {rms * 1000:F1} mm (B: scan again), {Distances(local, world)}";
             Debug.Log($"[QrCalibration] {status}, pos {anchor.transform.position:F3}, yaw {yaw:F1}");
         }
 
