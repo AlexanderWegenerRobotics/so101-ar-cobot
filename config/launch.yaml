@@ -130,7 +130,8 @@ profiles:
       - node: estimation.node:HandStateEstimator
       - node: task.node:TaskManager
         params: {autostart: false, alpha: 0.5, speed: 0.15, nominal_bins: true, grasp_offset: -0.015,
-                 grasp_open: 40, grasp_shift: -0.015, lost_distance: 0, drop_z: 0.02}
+                 grasp_open: 40, grasp_shift: -0.015, lost_distance: 0, drop_z: 0.02,
+                 leave_after_release: true}
                  # lost_distance 0: the overhead camera cannot judge a lifted cube; drop_z 0.02: set down on the flat
                  # bin tag; grasp_shift -0.015: the cube between the jaws, not under the fixed jaw
       - node: interfaces.quest_bridge:QuestBridge
@@ -155,7 +156,8 @@ profiles:
       - node: hardware.workspace:WorkspacePublisher
       - node: task.node:TaskManager
         params: {autostart: false, alpha: 1.0, speed: 0.15, nominal_bins: true, grasp_offset: -0.015,
-                 grasp_open: 40, grasp_shift: -0.015, lost_distance: 0, drop_z: 0.02}
+                 grasp_open: 40, grasp_shift: -0.015, lost_distance: 0, drop_z: 0.02,
+                 leave_after_release: true}
                  # lost_distance 0: the overhead camera cannot judge a lifted cube; drop_z 0.02: set down on the flat
                  # bin tag; grasp_shift -0.015: the cube between the jaws, not under the fixed jaw
 
@@ -186,6 +188,19 @@ profiles:
       - node: hardware.workspace:WorkspacePublisher
       - node: task.node:TaskManager
         params: {autostart: true, alpha: 1.0, speed: 0.25}
+
+  camera_guard_overhead:   # the camera guard on the overhead camera (index 0, 640x480; nothing else may use it),
+                           # in the conda env cobot-cam next to real_arm_camera. From above a hand looks about the
+                           # same size wherever it is on the table (Dec 9: 0.07-0.09 at the edge or turned sideways,
+                           # 0.10-0.12 among the cubes), and the arm hides a hand right under the gripper. So a hand
+                           # at the edge slows the arm (wide band from slow_size 0.06: 70 % speed at 0.07, 30 % at
+                           # 0.085), a hand among the cubes stops it (stop_size 0.095), and it stays stopped until the
+                           # hand is back at the edge (hysteresis: below 0.08) or out of view for clear_time 2 s
+    broker: false
+    nodes:
+      - node: supervisor.camera_guard:CameraGuard
+        params: {camera: opencv, slow_size: 0.06, stop_size: 0.095, hysteresis: 0.015, clear_time: 2.0, width: 640,
+                 height: 480}
 
   real_arm_camera:  # the real SO-101 controller with no supervisor in this launcher: the camera guard decides its speed
     nodes:

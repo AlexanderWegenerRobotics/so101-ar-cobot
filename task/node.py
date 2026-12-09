@@ -104,7 +104,7 @@ class CubeTrack:
 
 
 class RobotJob:
-    STEPS = ["approach", "descend", "close", "check_grasp", "carry", "release", "check_place"]
+    STEPS = ["approach", "descend", "close", "check_grasp", "carry", "release", "leave", "check_place"]
 
     def __init__(self, tag, start_time, estimate):
         self.tag = tag
@@ -161,7 +161,9 @@ class TaskManager(Node):
         self.lost_distance = p.get("lost_distance", 0.05)
         self.moved_threshold = p.get("moved_threshold", 0.02)
         self.settle_time = p.get("settle_time", 0.3)
-        self.place_timeout = p.get("place_timeout", 3.0)   # s, wait this long for a sighting after the release
+        self.place_timeout = p.get("place_timeout", 3.0)
+        # real overhead camera: after the release the arm goes home before the bin check, it hides the bin from above
+        self.leave_after_release = p.get("leave_after_release", False)   # s, wait this long for a sighting after the release
         self.human_rest = np.array(p.get("human_rest", [0.55, 0.0, 0.12]))
         self.mode = "auto" if p.get("autostart", False) else "paused"
         self.min_reach, self.max_reach = self._grasp_ring()
@@ -542,6 +544,8 @@ class TaskManager(Node):
             j.goal_id = self._goal("pose", ToolTarget(j.drop_pos.tolist(), -math.pi / 2, 0.0))
         elif step == "release":
             j.goal_id = self._goal("gripper", gripper=GRIPPER_OPEN)
+        elif step == "leave":
+            j.goal_id = self._goal("home", gripper=GRIPPER_OPEN, speed=self.speed)
         elif step == "check_place":
             j.goal_id = None
         elif step == "handover":
@@ -618,6 +622,8 @@ class TaskManager(Node):
             return
         if st == "succeeded":
             nxt = RobotJob.STEPS[RobotJob.STEPS.index(j.step) + 1]
+            if nxt == "leave" and not self.leave_after_release:
+                nxt = "check_place"
             self._begin_step(nxt)
 
     def _holding_problem(self, tr):
