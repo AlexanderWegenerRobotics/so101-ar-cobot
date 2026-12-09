@@ -13,14 +13,16 @@ def load_perception_config(path=PERCEPTION_CONFIG):
 
 
 def make_apriltag_tracker(cfg, camera_backend=None):
-    from hardware import make_camera
+    from hardware import load_camera_config, make_camera
     from perception.apriltag_tracker import AprilTagTracker, build_registry
     from perception.qr_extrinsics import calibrate_camera
 
     manifest = json.loads((ROOT / cfg["manifest"]).read_text())
     camera = make_camera(camera_backend)
     camera.connect()
-    return AprilTagTracker(camera, calibrate_camera(camera), build_registry(manifest), manifest["tag_family"])
+    correction = load_camera_config().get(camera_backend or "", {}).get("arm_correction")
+    return AprilTagTracker(camera, calibrate_camera(camera), build_registry(manifest), manifest["tag_family"],
+                           correction)
 
 
 def make_wrist_tracker(cfg, camera_backend=None):

@@ -130,6 +130,8 @@ class TaskManager(Node):
         self.pan_axis = self.kin.pan_axis[:2].copy()
         self.speed = p.get("speed", 0.25)
         self.approach = p.get("approach", 0.06)
+        self.grasp_offset = p.get("grasp_offset", 0.0)   # m, tool z relative to the cube center (negative = lower)
+        self.grasp_open = p.get("grasp_open", GRIPPER_OPEN)   # gripper opening (0 closed, 100 open) on the way down
         self.allocator = Allocator(AllocatorConfig(alpha=p.get("alpha", 0.5),
                                                    w_interference=p.get("w_interference", 1.0),
                                                    robot_speed=self.speed,
@@ -144,6 +146,7 @@ class TaskManager(Node):
         self.lost_distance = p.get("lost_distance", 0.05)
         self.moved_threshold = p.get("moved_threshold", 0.02)
         self.settle_time = p.get("settle_time", 0.3)
+        self.place_timeout = p.get("place_timeout", 3.0)   # s, wait this long for a sighting after the release
         self.human_rest = np.array(p.get("human_rest", [0.55, 0.0, 0.12]))
         self.mode = "auto" if p.get("autostart", False) else "paused"
         self.min_reach, self.max_reach = self._grasp_ring()
@@ -278,7 +281,7 @@ class TaskManager(Node):
         for o in msg.objects:
             self.objects[o.tag_id] = o
             if o.tag_id in self.tracks:
-                self.tracks[o.tag_id].last_seen = now
+                self.tracks[o.tag_id].last_seen = o.stamp
             if o.tag_id in self.bins:
                 self.bin_pos[o.tag_id] = np.asarray(o.pose.pos, float)
         for tag, tr in self.tracks.items():
@@ -507,9 +510,10 @@ class TaskManager(Node):
         j.step, j.step_started, j.goal_status = step, time.time(), None
         if step == "approach":
             j.roll, _ = cube_grasp(tr.pos, tr.quat, self.pan_axis)
-            j.grasp_pos = tr.pos.copy()
+            # the robot only picks cubes lying on the table: their height is known, the camera's depth is not exact
+            j.grasp_pos = np.array([tr.pos[0], tr.pos[1], tr.cube.size / 2 + self.grasp_offset])
             j.goal_id = self._goal("pose", ToolTarget((j.grasp_pos + [0, 0, self.approach]).tolist(), -math.pi / 2,
-                                                      j.roll), GRIPPER_OPEN)
+                                                      j.roll), self.grasp_open)
         elif step == "descend":
             j.goal_id = self._goal("pose", ToolTarget(j.grasp_pos.tolist(), -math.pi / 2, j.roll),
                                    speed=self.speed / 2)
@@ -577,7 +581,11 @@ class TaskManager(Node):
         if j.step == "check_place":
             if time.time() - j.step_started < 0.5:
                 return
-            if self._in_bin(j.tag, tr.bin.tag_id):
+            o = self.objects.get(j.tag)
+            seen = o is not None and o.stamp >= j.step_started   # an older sighting is from before the release
+            if not seen and time.time() - j.step_started < self.place_timeout:
+                return
+            if seen and self._in_bin(j.tag, tr.bin.tag_id):
                 tr.status = "done"
                 if self.scenario == STACKING:
                     self._stack_outcome(j.tag, "dropped")
@@ -589,7 +597,8 @@ class TaskManager(Node):
                 self.job = None
                 self._event(f"robot placed tag {tr.cube.tag_id}")
             else:
-                self._fail_job("released but the cube is not in the bin")
+                self._fail_job("released but the cube is not in the bin" if seen
+                               else "cube not seen after the release")
             return
         if st == "succeeded":
             nxt = RobotJob.STEPS[RobotJob.STEPS.index(j.step) + 1]

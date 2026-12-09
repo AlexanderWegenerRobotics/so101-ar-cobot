@@ -38,6 +38,7 @@ GRIPPER_OPEN = 60.0
 GRIPPER_CLOSED = 0.0
 GRIPPER_EMPTY = 6.0
 LOST_DISTANCE = 0.05
+FRESH_TIME = 0.3
 MAX_TILT_DEG = 15.0
 BIN_HALF = 0.055
 PAN_AXIS = (0.0388, 0.0)
@@ -127,7 +128,8 @@ def holding_monitor(arm, tag):
             return f"gripper closed to {g:.0f}, nothing in it"
         obj = arm.objects().get(tag)
         st = arm.state()
-        if obj is not None and st is not None and st.tool is not None:
+        seen_now = obj is not None and time.time() - obj.stamp < FRESH_TIME
+        if seen_now and st is not None and st.tool is not None:
             d = float(np.linalg.norm(np.asarray(obj.pose.pos) - np.asarray(st.tool.pos)))
             if d > LOST_DISTANCE:
                 return f"cube {d * 100:.0f} cm away from the gripper"
@@ -150,7 +152,7 @@ def attempt(arm, cube, a, bin_id):
     above = grasp + [0, 0, a.approach]
     print(f"  cube at {np.round(p, 3).tolist()}, roll {math.degrees(roll):.0f} deg")
     hold = holding_monitor(arm, cube.tag_id)
-    if not arm.pose(above, roll=roll, gripper=GRIPPER_OPEN, speed=a.speed, label="above cube"):
+    if not arm.pose(above, roll=roll, gripper=a.grasp_open, speed=a.speed, label="above cube"):
         return False
     if not arm.pose(grasp, roll=roll, speed=a.speed / 2, label="descend"):
         return False
@@ -205,6 +207,7 @@ def main():
     ap.add_argument("--above", type=float, default=0.02, help="with --hover: tool height above the cube center (m)")
     ap.add_argument("--speed", type=float, default=0.15)
     ap.add_argument("--grasp-offset", type=float, default=0.0, help="tool z relative to the cube center")
+    ap.add_argument("--grasp-open", type=float, default=GRIPPER_OPEN, help="gripper opening on the way down (0-100)")
     ap.add_argument("--approach", type=float, default=0.06)
     ap.add_argument("--drop-height", type=float, default=0.10, help="tool z above the bin floor")
     ap.add_argument("--attempts", type=int, default=3)
