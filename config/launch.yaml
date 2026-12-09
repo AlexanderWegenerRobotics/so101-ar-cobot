@@ -132,7 +132,8 @@ profiles:
       - node: task.node:TaskManager
         params: {autostart: false, alpha: 0.5, speed: 0.15, nominal_bins: true, grasp_offset: -0.015,
                  grasp_open: 40, grasp_shift: -0.015, lost_distance: 0, drop_z: 0.02,
-                 leave_after_release: true, place_timeout: 6.0, manifest: config/real_objects.json}
+                 leave_after_release: true, place_timeout: 6.0, bin_half_size: 0.08, manifest: config/real_objects.json,
+                 home_first: true}
                  # lost_distance 0: the overhead camera cannot judge a lifted cube; drop_z 0.02: set down on the flat
                  # bin tag; grasp_shift -0.015: the cube between the jaws, not under the fixed jaw
       - node: interfaces.quest_bridge:QuestBridge
@@ -153,7 +154,8 @@ profiles:
       - node: task.node:TaskManager
         params: {autostart: false, alpha: 1.0, speed: 0.15, nominal_bins: true, grasp_offset: -0.015,
                  grasp_open: 40, grasp_shift: -0.015, lost_distance: 0, drop_z: 0.02,
-                 leave_after_release: true, place_timeout: 6.0, manifest: config/real_objects.json}
+                 leave_after_release: true, place_timeout: 6.0, bin_half_size: 0.08, manifest: config/real_objects.json,
+                 home_first: true}
       - node: interfaces.quest_bridge:QuestBridge
 
   real_overhead:   # the real SO-101 with the webcam over the desk and NO safety checks (pass-through supervisor), no
@@ -179,7 +181,8 @@ profiles:
       - node: task.node:TaskManager
         params: {autostart: false, alpha: 1.0, speed: 0.15, nominal_bins: true, grasp_offset: -0.015,
                  grasp_open: 40, grasp_shift: -0.015, lost_distance: 0, drop_z: 0.02,
-                 leave_after_release: true, place_timeout: 6.0, manifest: config/real_objects.json}
+                 leave_after_release: true, place_timeout: 6.0, bin_half_size: 0.08, manifest: config/real_objects.json,
+                 home_first: true}
                  # lost_distance 0: the overhead camera cannot judge a lifted cube; drop_z 0.02: set down on the flat
                  # bin tag; grasp_shift -0.015: the cube between the jaws, not under the fixed jaw
 

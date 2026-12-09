@@ -149,6 +149,7 @@ class TaskManager(Node):
                                                    robot_pan_axis=tuple(self.pan_axis)))
         self.drop_z = p.get("drop_z", 0.09)
         self.slot = p.get("bin_slot", 0.025)
+        self.bin_half_size = p.get("bin_half_size", 0.055)   # m, a cube this close to the bin tag in x and y is in it
         self.max_failures = p.get("max_failures", 3)
         self.max_tilt = p.get("max_tilt_deg", 15.0)
         self.gripper_empty = p.get("gripper_empty", 6.0)
@@ -158,6 +159,10 @@ class TaskManager(Node):
         self.place_timeout = p.get("place_timeout", 3.0)   # s, wait this long for a sighting after the release
         # real overhead camera: after the release the arm goes home before the bin check, it hides the bin from above
         self.leave_after_release = p.get("leave_after_release", False)
+        # real arm: home before the first cube, as a joint move (it may start limp, folded on the table, where the
+        # straight lift that starts every pose goal is out of reach); later jobs wait while it is on its way home
+        self.home_first = p.get("home_first", False)
+        self.went_home = False
         self.human_rest = np.array(p.get("human_rest", [0.55, 0.0, 0.12]))
         self.mode = "auto" if p.get("autostart", False) else "paused"
         self.min_reach, self.max_reach = self._grasp_ring()
@@ -301,9 +306,12 @@ class TaskManager(Node):
             if o is None or tr.handed:
                 continue
             new_pos = np.asarray(o.pose.pos, float)
-            if tr.pos is None or np.linalg.norm(new_pos - tr.pos) > 0.002:
+            first_sighting = tr.pos is None
+            if first_sighting or np.linalg.norm(new_pos - tr.pos) > 0.002:
                 tr.last_move = time.time()
             tr.pos, tr.quat = new_pos, o.pose.quat
+            if first_sighting:
+                self._event(f"tag {tag} seen")   # a plan made before the camera saw it must include it
             robot_has_it = self.job is not None and self.job.tag == tag and self.job.holding
             now = time.time()
             raw = self._in_bin(tag, tr.bin.tag_id) and tr.pos[2] < 0.06 and not robot_has_it
@@ -353,7 +361,7 @@ class TaskManager(Node):
         o, b = self.objects.get(tag), self.bin_pos.get(bin_tag)
         if o is None or b is None:
             return False
-        return np.max(np.abs(np.asarray(o.pose.pos[:2]) - b[:2])) < 0.055
+        return np.max(np.abs(np.asarray(o.pose.pos[:2]) - b[:2])) < self.bin_half_size
 
     def _event(self, why):
         self.log.info(why)
@@ -1363,9 +1371,13 @@ class TaskManager(Node):
         if self.mode == "auto" and self.scenario == STACKING:
             self._check_stack_done()
         if self.mode == "auto":
+            if self.home_first and not self.went_home:
+                self.went_home = True
+                self.home_goal = self._goal("home", gripper=GRIPPER_OPEN, speed=0.10)
+            homing = self.home_first and self.home_goal is not None
             if self.job is not None:
                 self._step_job()
-            elif time.time() >= getattr(self, "retry_after", 0.0):
+            elif not homing and time.time() >= getattr(self, "retry_after", 0.0):
                 self._start_next_job()
             if self.job is None:
                 self._go_home_when_idle()
