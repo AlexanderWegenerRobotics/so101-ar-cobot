@@ -90,7 +90,7 @@ profiles:
                 # were measured at that speed
     nodes:
       - node: perception.node:ObjectPublisher
-        params: {source: apriltag, camera: real}
+        params: {source: apriltag, camera: real}   # realsense_uvc: the RealSense as a webcam, without librealsense
       - node: supervisor.node:SafetySupervisor
         params: {ssm: {active_hand: right}}
       - node: controls.node:ArmController

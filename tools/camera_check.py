@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--camera", default="real", help="real (RealSense) or opencv")
+    ap.add_argument("--camera", default="real", help="real (RealSense), realsense_uvc (RealSense as a webcam) or opencv")
     ap.add_argument("--seconds", type=float, default=10.0)
     args = ap.parse_args()
 
