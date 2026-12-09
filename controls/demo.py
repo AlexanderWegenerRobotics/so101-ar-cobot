@@ -6,6 +6,7 @@
     python -m controls.demo --home         # just go home
     python -m controls.demo --pose 0.20 0 0.05   # tool to x y z (m, base frame), pointing straight down
     python -m controls.demo --pose 0.20 0 0.05 --gripper 60   # the same, then set the gripper (0 closed, 100 open)
+    python -m controls.demo --hover 10     # gripper 6 cm above where the camera sees tag 10
     python -m controls.demo --look 30      # wrist camera: look down at the table, pan 30 deg, print the tags it sees
 
 Uses `objects` for poses and task/objects.py for colors and the too-heavy flag. Heavy cubes are skipped, like the
@@ -199,6 +200,8 @@ def main():
     ap.add_argument("--pose", type=float, nargs=3, metavar=("X", "Y", "Z"))
     ap.add_argument("--gripper", type=float, help="with --pose: gripper opening after the move")
     ap.add_argument("--look", type=float, metavar="PAN_DEG")
+    ap.add_argument("--hover", type=int, metavar="TAG", help="gripper 6 cm straight above where the camera sees TAG "
+                                                             "(check the camera calibration by eye)")
     ap.add_argument("--speed", type=float, default=0.15)
     ap.add_argument("--grasp-offset", type=float, default=0.0, help="tool z relative to the cube center")
     ap.add_argument("--approach", type=float, default=0.06)
@@ -212,6 +215,15 @@ def main():
         return
     if a.pose:
         arm.pose(a.pose, gripper=a.gripper, speed=a.speed, label="pose")
+        return
+    if a.hover is not None:
+        obj = arm.objects().get(a.hover)
+        if obj is None:
+            print(f"tag {a.hover} not seen")
+            return
+        p = obj.pose.pos
+        print(f"tag {a.hover} seen at x {p[0]:.3f}  y {p[1]:.3f}  z {p[2]:.3f}, hovering 6 cm above it")
+        arm.pose([float(p[0]), float(p[1]), float(p[2]) + 0.06], speed=a.speed, label="hover")
         return
     if a.look is not None:
         arm.run("joints", joints={**LOOK_JOINTS, "shoulder_pan": a.look}, speed=a.speed, label="look")

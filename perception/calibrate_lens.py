@@ -73,10 +73,11 @@ def calibrate(views, size):
 def main():
     parser = argparse.ArgumentParser(description="Calibrate the USB camera lens with the printed AprilTag sheet")
     parser.add_argument("--seconds", type=float, default=30.0)
+    parser.add_argument("--camera", default="opencv", help="camera.yaml block to calibrate: opencv or realsense_uvc")
     args = parser.parse_args()
 
     detector = make_detector(FAMILY)
-    camera = make_camera("opencv")
+    camera = make_camera(args.camera)
     camera.connect()
     views = []
     end = time.time() + args.seconds
@@ -96,10 +97,13 @@ def main():
     error, intrinsics = calibrate(views, gray.shape[::-1])
     print(f"reprojection error {error:.2f} px")
     line = "  intrinsics: {" + ", ".join(f"{k}: {v}" for k, v in intrinsics.items()) + "}"
-    text, count = re.subn(r"^  intrinsics: .*$", line, CAMERA_CONFIG.read_text(), flags=re.MULTILINE)
-    if count != 1:
-        raise SystemExit(f"no single intrinsics line in {CAMERA_CONFIG}, put this in by hand:\n{line}")
-    CAMERA_CONFIG.write_text(text)
+    text = CAMERA_CONFIG.read_text()
+    block = re.search(rf"^{args.camera}:\n(?:(?:  .*|\s*)\n)*", text, flags=re.MULTILINE)
+    old = re.search(r"^  intrinsics: .*$", block.group(0), flags=re.MULTILINE) if block else None
+    if old is None:
+        raise SystemExit(f"no intrinsics line in the {args.camera} block of {CAMERA_CONFIG}, put this in by hand:\n{line}")
+    start = block.start() + old.start()
+    CAMERA_CONFIG.write_text(text[:start] + line + text[block.start() + old.end():])
     print(f"wrote {CAMERA_CONFIG}:\n{line}")
 
 
