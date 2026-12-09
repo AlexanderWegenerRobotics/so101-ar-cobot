@@ -354,7 +354,7 @@ namespace Cobot
         const float TouchHold = 1.2f;
         const float TouchStill = 0.006f;
         const float TouchLift = 0.05f;
-        const float TouchMaxRms = 0.025f;
+        const float TouchMaxRms = 0.03f;
         const float FingertipAbovePaper = 0.008f;
         readonly List<Vector3> touches = new();
         readonly Queue<(float t, Vector3 p)> tipTrail = new();
@@ -390,9 +390,17 @@ namespace Cobot
             }
             var now = Time.unscaledTime;
             var tip = rightTip.position;
+            var rightHand = rightSkeleton.GetComponent<OVRHand>();
+            // a hand that is not really tracked reports its bones at the origin
+            if (tip.sqrMagnitude < 0.01f || (rightHand != null && (!rightHand.IsTracked ||
+                rightHand.HandConfidence != OVRHand.TrackingConfidence.High)))
+            {
+                tipTrail.Clear();
+                return;
+            }
             if (waitLift)
             {
-                status = $"Got it. Lift the finger, then touch the center of {next}";
+                status = touches.Count == 0 ? "Lift the finger, then touch the center of W1" : $"Got it. Lift the finger, then touch the center of {next}";
                 if (Vector3.Distance(tip, lastTouch) > TouchLift)
                     waitLift = false;
                 return;
@@ -417,24 +425,39 @@ namespace Cobot
             Debug.Log($"[QrCalibration] touched {next} at {mean:F3}");
             if (touches.Count < Markers.Length)
                 return;
-            var local = new double[Markers.Length][];
-            var world = new double[Markers.Length][];
-            for (var i = 0; i < Markers.Length; i++)
+            // the touches are fit in every order: W1 is on the robot's left, which is your right when you face it
+            int[][] orders = { new[] { 0, 1, 2 }, new[] { 0, 2, 1 }, new[] { 1, 0, 2 }, new[] { 1, 2, 0 }, new[] { 2, 0, 1 }, new[] { 2, 1, 0 } };
+            var bestRms = double.PositiveInfinity;
+            double yaw = 0;
+            double[] t = null;
+            string dist = "";
+            foreach (var order in orders)
             {
-                var m = Markers[i];
-                var u = BaseFrame.ToUnity(m.pos.x, m.pos.y, m.pos.z + FingertipAbovePaper);
-                local[i] = new double[] { u.x, u.y, u.z };
-                world[i] = new double[] { touches[i].x, touches[i].y, touches[i].z };
+                var local = new double[Markers.Length][];
+                var world = new double[Markers.Length][];
+                for (var i = 0; i < Markers.Length; i++)
+                {
+                    var m = Markers[order[i]];
+                    var u = BaseFrame.ToUnity(m.pos.x, m.pos.y, m.pos.z + FingertipAbovePaper);
+                    local[i] = new double[] { u.x, u.y, u.z };
+                    world[i] = new double[] { touches[i].x, touches[i].y, touches[i].z };
+                }
+                if (!QrFit.Solve(local, world, out var y, out var tr, out var r) || r >= bestRms)
+                    continue;
+                bestRms = r;
+                yaw = y;
+                t = tr;
+                dist = Distances(new List<double[]>(local), new List<double[]>(world));
             }
-            var dist = Distances(new List<double[]>(local), new List<double[]>(world));
+            var rms = bestRms;
             touches.Clear();
-            waitLift = false;
-            if (!QrFit.Solve(local, world, out var yaw, out var t, out var rms) || rms > TouchMaxRms)
+            if (t == null || rms > TouchMaxRms)
             {
-                status = $"Touches do not fit the sheet ({rms * 1000:F0} mm, {dist}), start again with W1";
+                status = $"Touches do not fit the sheet ({rms * 1000:F0} mm, {dist}), lift the finger and start again";
                 Debug.Log($"[QrCalibration] {status}");
                 return;
             }
+            waitLift = false;
             anchor.SetPose(new Vector3((float)t[0], (float)t[1], (float)t[2]), Quaternion.Euler(0f, (float)yaw, 0f));
             Locked = true;
             frameValid = true;
