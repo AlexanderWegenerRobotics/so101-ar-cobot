@@ -23,15 +23,25 @@ def load_markers(path=MARKERS_YAML):
 
 
 # Small codes (a table camera 0.5 m or more away) are found but often not decoded at the camera's resolution:
-# try the image upscaled too, with both OpenCV detectors, and keep every code decoded in any of them.
-TRIES = [(cv2.QRCodeDetectorAruco, 1.0), (cv2.QRCodeDetector, 1.5), (cv2.QRCodeDetector, 2.0),
-         (cv2.QRCodeDetectorAruco, 1.5)]
+# try the image upscaled too, with both OpenCV detectors, and keep every code decoded in any of them. The last tries
+# also binarize the upscaled image (local threshold), which decodes soft, dim codes the plain image does not.
+TRIES = [(cv2.QRCodeDetectorAruco, 1.0, False), (cv2.QRCodeDetector, 1.5, False), (cv2.QRCodeDetector, 2.0, False),
+         (cv2.QRCodeDetectorAruco, 1.5, False), (cv2.QRCodeDetector, 3.0, True), (cv2.QRCodeDetectorAruco, 4.0, True)]
+
+
+def inside_image(points, shape):
+    """All points far enough inside the image for the corner refinement window (SUBPIX) around them."""
+    margin = SUBPIX[0][0] + 1
+    height, width = shape
+    return bool(np.all((points >= margin) & (points < [width - margin, height - margin])))
 
 
 def detect(gray, markers):
     found = {}
-    for make, scale in TRIES:
+    for make, scale, binarize in TRIES:
         img = gray if scale == 1.0 else cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        if binarize:
+            img = cv2.adaptiveThreshold(img, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 51, 5)
         ok, texts, corners, _ = make().detectAndDecodeMulti(img)
         if not ok or corners is None:
             continue
@@ -39,15 +49,22 @@ def detect(gray, markers):
             if text not in markers or text in found:
                 continue
             pts = (np.asarray(pts, np.float32).reshape(-1, 1, 2) / scale)
+            if not inside_image(pts.reshape(-1, 2), gray.shape):
+                continue   # code cut off by the image edge: its corners are not usable
             found[text] = cv2.cornerSubPix(gray, pts, *SUBPIX).reshape(-1, 2)
         if len(found) == len(markers):
             break
     return found
 
 
-def camera_pose(gray, K, dist=None, markers=None, min_markers=2):
+def camera_pose(gray, K, dist=None, markers=None, min_markers=2, seen=None):
+    """seen: codes read in earlier frames of the same fixed camera, merged with this frame's and updated in place, so
+    codes that are only readable in some frames (small, soft) still add up to two."""
     markers = markers or load_markers()
     found = detect(gray, markers)
+    if seen is not None:
+        seen.update(found)
+        found = seen
     if len(found) < min_markers:
         return None, sorted(found)
     obj = np.concatenate([np.array(markers[t]["corners"], float)[FINDER_CORNERS] for t in found])
@@ -75,10 +92,10 @@ def calibrate_camera(camera, attempts=50, delay=0.1):
     K = camera_matrix(intrinsics)
     dist = np.array(intrinsics["coeffs"])
     markers = load_markers()
-    found = []
+    found, seen = [], {}
     for _ in range(attempts):
         gray = cv2.cvtColor(camera.read_latest(), cv2.COLOR_RGB2GRAY)
-        pose, found = camera_pose(gray, K, dist, markers)
+        pose, found = camera_pose(gray, K, dist, markers, seen=seen)
         if pose is not None:
             LAST_POSE.parent.mkdir(exist_ok=True)
             LAST_POSE.write_text(json.dumps({"pos": pose.pos.tolist(), "quat": pose.quat.tolist(), "codes": found,

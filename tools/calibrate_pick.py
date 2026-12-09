@@ -24,6 +24,7 @@ SPOTS = [(0.13, -0.08), (0.13, 0.08), (0.17, 0.0), (0.20, -0.06), (0.20, 0.06)]
 ABOVE = 0.10   # m, tool height above a spot
 PLACE = 0.017  # m, tool height when the cube is set down (cube center plus a few mm)
 SETTLE = 1.0   # s, after going home before the camera reading counts
+LOOK_TIME = 6.0   # s, how long to wait for a fresh camera reading (the overhead camera reads small tags slowly)
 MAX_LEFT = 0.015   # m, a fit that leaves more than this at a spot is not written (a wrong reading or too few spots)
 
 
@@ -42,6 +43,9 @@ def place_and_measure(arm, tag, spot, speed):
     start = time.time()
     time.sleep(SETTLE)
     obj = arm.objects().get(tag)
+    while (obj is None or obj.stamp < start) and time.time() - start < LOOK_TIME:
+        time.sleep(0.2)
+        obj = arm.objects().get(tag)
     if obj is None or obj.stamp < start:
         print("  the camera does not see the cube here, spot skipped")
         return None

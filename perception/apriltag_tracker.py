@@ -40,13 +40,14 @@ def point_at_height(origin, point, height):
 class AprilTagTracker:
     source = "apriltag"
 
-    def __init__(self, camera, T_base_camera, registry, family, correction=None):
+    def __init__(self, camera, T_base_camera, registry, family, correction=None, small_tags=False):
         self.camera = camera
         # camera (x, y) -> where the arm reaches, 2x3 (camera.yaml arm_correction, from tools/calibrate_pick.py)
         self.correction = np.asarray(correction, float) if correction is not None else None
         self.T_base_camera = T_base_camera
         self.registry = registry
-        self.detector = make_detector(family)
+        self.small_tags = small_tags   # camera.yaml small_tags: tags only about 20 px wide in this camera's image
+        self.detector = make_detector(family, small_tags)
         i = camera_intrinsics(camera)
         self.K = np.array([[i["fx"], 0, i["cx"]], [0, i["fy"], i["cy"]], [0, 0, 1]])
         self.dist = np.array(i["coeffs"])
@@ -73,7 +74,7 @@ class AprilTagTracker:
             return
         gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
         stamp = time.time()
-        for tag_id, corners in detect_tags(self.detector, gray).items():
+        for tag_id, corners in detect_tags(self.detector, gray, self.small_tags).items():
             spec = self.registry.get(tag_id)
             if spec is None:
                 continue

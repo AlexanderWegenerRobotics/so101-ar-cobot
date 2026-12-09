@@ -42,11 +42,12 @@ opencv:
 
 # Camera fixed over the desk (camera: overhead in launch.yaml): sees the whole desk, its pose comes from the three base
 # plate QR codes at start. index_or_path from `lerobot-find-cameras opencv` (the order changes with what is plugged in).
-# 1280x800 is the RealSense D455 color stream opened as a plain webcam, so the intrinsics are the D455 color field of
-# view (90 x 65 deg), no distortion, as in realsense_uvc above: not a calibration.
+# 1280x720 at 15 fps is the RealSense D455 color stream opened as a plain webcam: a mode it has on USB 2 and USB 3.
+# The intrinsics are the D455 color field of view (90 deg wide), no distortion: not a calibration.
 overhead:
   index_or_path: 0
-  fps: 30
+  fps: 15
   width: 1280
-  height: 800
-  intrinsics: {width: 1280, height: 800, fx: 640.0, fy: 628.0, cx: 640.0, cy: 400.0, coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]}
+  height: 720
+  intrinsics: {width: 1280, height: 720, fx: 640.0, fy: 628.0, cx: 640.0, cy: 360.0, coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]}
+  small_tags: true   # cube tags only about 20 px wide from 60 cm: pupil-apriltags on a 2x upscaled, sharpened image

@@ -20,9 +20,9 @@ def make_apriltag_tracker(cfg, camera_backend=None):
     manifest = json.loads((ROOT / cfg["manifest"]).read_text())
     camera = make_camera(camera_backend)
     camera.connect()
-    correction = load_camera_config().get(camera_backend or "", {}).get("arm_correction")
+    camera_cfg = load_camera_config().get(camera_backend or "", {})
     return AprilTagTracker(camera, calibrate_camera(camera), build_registry(manifest), manifest["tag_family"],
-                           correction)
+                           camera_cfg.get("arm_correction"), camera_cfg.get("small_tags", False))
 
 
 def make_wrist_tracker(cfg, camera_backend=None):

@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-real = ["lerobot[feetech,intelrealsense]"]
+real = ["lerobot[feetech,intelrealsense]", "pupil-apriltags"]   # pupil-apriltags: small cube tags, overhead camera
 dev = ["pytest"]
 baseplate = ["trimesh", "manifold3d", "ezdxf", "reportlab", "shapely", "matplotlib"]
 
