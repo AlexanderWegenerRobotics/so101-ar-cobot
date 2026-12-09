@@ -22,16 +22,26 @@ def load_markers(path=MARKERS_YAML):
     return {m["payload"]: m for m in data["markers"] if "realsense" in m["use"]}
 
 
+# Small codes (a table camera 0.5 m or more away) are found but often not decoded at the camera's resolution:
+# try the image upscaled too, with both OpenCV detectors, and keep every code decoded in any of them.
+TRIES = [(cv2.QRCodeDetectorAruco, 1.0), (cv2.QRCodeDetector, 1.5), (cv2.QRCodeDetector, 2.0),
+         (cv2.QRCodeDetectorAruco, 1.5)]
+
+
 def detect(gray, markers):
-    ok, texts, corners, _ = cv2.QRCodeDetectorAruco().detectAndDecodeMulti(gray)
     found = {}
-    if not ok:
-        return found
-    for text, pts in zip(texts, corners):
-        if text not in markers:
+    for make, scale in TRIES:
+        img = gray if scale == 1.0 else cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        ok, texts, corners, _ = make().detectAndDecodeMulti(img)
+        if not ok or corners is None:
             continue
-        refined = cv2.cornerSubPix(gray, pts.reshape(-1, 1, 2).astype(np.float32), *SUBPIX).reshape(-1, 2)
-        found[text] = refined
+        for text, pts in zip(texts, corners):
+            if text not in markers or text in found:
+                continue
+            pts = (np.asarray(pts, np.float32).reshape(-1, 1, 2) / scale)
+            found[text] = cv2.cornerSubPix(gray, pts, *SUBPIX).reshape(-1, 2)
+        if len(found) == len(markers):
+            break
     return found
 
 
