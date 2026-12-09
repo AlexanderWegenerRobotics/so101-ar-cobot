@@ -38,7 +38,9 @@ namespace Cobot
             for (var i = 0; i < n; i++)
             {
                 var p = Rotate(local[i], c, s);
-                for (var k = 0; k < 3; k++)
+                // horizontal only: the plate lies flat, and the headset's height of a single small code is off
+                // by a centimeter or more. The height comes from the mean of the codes
+                for (var k = 0; k < 3; k += 2)
                 {
                     var d = p[k] + translation[k] - world[i][k];
                     sum += d * d;
