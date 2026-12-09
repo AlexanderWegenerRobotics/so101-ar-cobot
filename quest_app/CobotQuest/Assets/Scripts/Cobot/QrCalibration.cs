@@ -196,28 +196,43 @@ namespace Cobot
                     payloads.Add("?");
                     continue;
                 }
-                var text = payload.AsString();
-                payloads.Add(text);
+                // the runtime hands the string over with its terminating 0 byte
+                var text = (payload.AsString() ?? "").TrimEnd('\0').Trim();
                 if (IndexOf(text) < 0)
+                {
+                    payloads.Add($"'{text}' (not ours)");
                     continue;
+                }
+                var name = text.Substring(6);
                 if (!t.TryGetComponent<OVRLocatable>(out var loc))
+                {
+                    payloads.Add($"{name} no pose");
                     continue;
+                }
                 if (!loc.IsEnabled)
                 {
+                    payloads.Add($"{name} enabling");
                     if (enabling.Add(t.Uuid))
                         EnableLocatable(loc, t.Uuid);
                     continue;
                 }
-                if (!loc.TryGetSceneAnchorPose(out var pose) || !pose.IsPositionTracked || cam == null)
+                if (!loc.TryGetSceneAnchorPose(out var pose) || !pose.Position.HasValue || cam == null)
+                {
+                    payloads.Add($"{name} not located");
                     continue;
+                }
                 var world = pose.ComputeWorldPosition(cam);
                 if (!world.HasValue)
+                {
+                    payloads.Add($"{name} not located");
                     continue;
+                }
                 if (!samples.TryGetValue(text, out var q))
                     samples[text] = q = new Queue<Vector3>();
                 q.Enqueue(world.Value);
                 while (q.Count > Window)
                     q.Dequeue();
+                payloads.Add($"{name} {System.Math.Min(q.Count, MinSamples)}/{MinSamples}");
             }
             found = payloads.Count == 0 ? "no codes found" : "found " + string.Join(", ", payloads);
         }
