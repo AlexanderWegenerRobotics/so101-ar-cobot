@@ -17,8 +17,13 @@ namespace Cobot
 
         // With the real arm (no sim scene streamed) hands are sent as not tracked while the frame is not placed
         // from the codes, so the supervisor treats them as lost instead of trusting a wrong frame
-        public static bool HoldHands => Instance != null && Instance.trackerReady && !Instance.frameValid &&
-                                        !Instance.SimScene;
+        public static bool HoldHands => Instance != null && !Instance.frameValid && !Instance.SimScene &&
+                                        (Instance.trackerReady || !UseQr);
+
+        // The headset reports the code positions in a space we could not map to Unity's yet (right spacing and
+        // height, 1-2 m off on the table). Until that is solved the frame comes from touching the code centers
+        // with the right index fingertip: hand tracking is in Unity's space, the same one the hands are sent in.
+        const bool UseQr = false;
 
         bool frameValid;
         WorldRenderer simWorld;
@@ -109,6 +114,7 @@ namespace Cobot
             // frame follows as soon as the codes are seen again
             samples.Clear();
             frameValid = false;
+            touches.Clear();
             Debug.Log("[QrCalibration] tracking reset (recenter, headset on, tracking back), look at the plate");
             if (Locked)
                 status = "QR: tracking was reset, look at the plate (hands held back)";
@@ -124,7 +130,11 @@ namespace Cobot
             if (OVRInput.GetDown(OVRInput.Button.Two))
                 Rescan();
 
-            if (!trackerReady)
+            if (!UseQr)
+            {
+                TouchUpdate();
+            }
+            else if (!trackerReady)
             {
                 if (Time.unscaledTime >= nextStartTry)
                 {
@@ -168,8 +178,9 @@ namespace Cobot
             frameValid = false;
             samples.Clear();
             reported.Clear();
+            touches.Clear();
             eligibleSince = -1f;
-            status = "QR: scanning, look at the base plate";
+            status = UseQr ? "QR: scanning, look at the base plate" : "";
         }
 
         bool HasPermission()
@@ -337,6 +348,98 @@ namespace Cobot
         {
             await loc.SetEnabledAsync(true);
             enabling.Remove(id);
+        }
+
+        // Touch calibration: hold the right index fingertip still on the center of W1, then W2, then W3.
+        const float TouchHold = 1.2f;
+        const float TouchStill = 0.006f;
+        const float TouchLift = 0.05f;
+        const float TouchMaxRms = 0.025f;
+        const float FingertipAbovePaper = 0.008f;
+        readonly List<Vector3> touches = new();
+        readonly Queue<(float t, Vector3 p)> tipTrail = new();
+        Transform rightTip;
+        OVRSkeleton rightSkeleton;
+        bool waitLift;
+        Vector3 lastTouch;
+
+        void TouchUpdate()
+        {
+            if (Locked && frameValid)
+                return;
+            if (rightTip == null || rightSkeleton == null)
+            {
+                foreach (var sk in FindObjectsByType<OVRSkeleton>(FindObjectsSortMode.None))
+                {
+                    if (sk.GetSkeletonType() != OVRSkeleton.SkeletonType.XRHandRight || sk.Bones == null)
+                        continue;
+                    foreach (var b in sk.Bones)
+                        if (b != null && b.Id == OVRSkeleton.BoneId.XRHand_IndexTip)
+                        {
+                            rightTip = b.Transform;
+                            rightSkeleton = sk;
+                        }
+                }
+            }
+            var next = Markers[touches.Count].payload.Substring(6);
+            if (rightTip == null || !rightSkeleton.IsDataValid)
+            {
+                status = $"Touch calibration: show your right hand, then touch the center of {next}";
+                tipTrail.Clear();
+                return;
+            }
+            var now = Time.unscaledTime;
+            var tip = rightTip.position;
+            if (waitLift)
+            {
+                status = $"Got it. Lift the finger, then touch the center of {next}";
+                if (Vector3.Distance(tip, lastTouch) > TouchLift)
+                    waitLift = false;
+                return;
+            }
+            tipTrail.Enqueue((now, tip));
+            while (tipTrail.Count > 0 && now - tipTrail.Peek().t > TouchHold)
+                tipTrail.Dequeue();
+            var mean = Vector3.zero;
+            foreach (var e in tipTrail)
+                mean += e.p / tipTrail.Count;
+            var still = tipTrail.Count >= 10 && now - tipTrail.Peek().t > TouchHold * 0.9f;
+            foreach (var e in tipTrail)
+                if (Vector3.Distance(e.p, mean) > TouchStill)
+                    still = false;
+            status = $"Touch calibration {touches.Count}/{Markers.Length}: hold your right index fingertip still on the center of {next}";
+            if (!still)
+                return;
+            touches.Add(mean);
+            lastTouch = mean;
+            waitLift = true;
+            tipTrail.Clear();
+            Debug.Log($"[QrCalibration] touched {next} at {mean:F3}");
+            if (touches.Count < Markers.Length)
+                return;
+            var local = new double[Markers.Length][];
+            var world = new double[Markers.Length][];
+            for (var i = 0; i < Markers.Length; i++)
+            {
+                var m = Markers[i];
+                var u = BaseFrame.ToUnity(m.pos.x, m.pos.y, m.pos.z + FingertipAbovePaper);
+                local[i] = new double[] { u.x, u.y, u.z };
+                world[i] = new double[] { touches[i].x, touches[i].y, touches[i].z };
+            }
+            var dist = Distances(new List<double[]>(local), new List<double[]>(world));
+            touches.Clear();
+            waitLift = false;
+            if (!QrFit.Solve(local, world, out var yaw, out var t, out var rms) || rms > TouchMaxRms)
+            {
+                status = $"Touches do not fit the sheet ({rms * 1000:F0} mm, {dist}), start again with W1";
+                Debug.Log($"[QrCalibration] {status}");
+                return;
+            }
+            anchor.SetPose(new Vector3((float)t[0], (float)t[1], (float)t[2]), Quaternion.Euler(0f, (float)yaw, 0f));
+            Locked = true;
+            frameValid = true;
+            status = $"Frame placed by touch, fit {rms * 1000:F0} mm, {dist}";
+            Debug.Log($"[QrCalibration] {status}, pos {anchor.transform.position:F3}, yaw {yaw:F1}");
         }
 
         void TryLock()
