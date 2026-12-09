@@ -5,10 +5,10 @@
     {
       "name": "cube_10",
       "tag_id": 10,
-      "type": "standard",
+      "type": "heavy",
       "color": "red",
       "size": 0.03,
-      "mass": 0.03,
+      "mass": 1.5,
       "tag_size": 0.0192,
       "tag_offset": [
         0.0,
@@ -89,10 +89,10 @@
     {
       "name": "cube_16",
       "tag_id": 16,
-      "type": "standard",
+      "type": "heavy",
       "color": "red",
       "size": 0.03,
-      "mass": 0.03,
+      "mass": 1.5,
       "tag_size": 0.0192,
       "tag_offset": [
         0.0,
