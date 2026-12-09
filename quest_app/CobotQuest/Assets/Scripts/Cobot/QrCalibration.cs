@@ -282,8 +282,14 @@ namespace Cobot
                 // The code pose is in OVRPlugin's tracking origin, which under Unity OpenXR is not the rig's tracking
                 // space (another origin and yaw, same floor: the frame landed 1-2 m off, at the right height). Go
                 // through the head, which both know: head pose in OVRPlugin's origin and the center eye in Unity.
-                var world = ToWorld(pose.Position.Value, out var headRot);
-                Quaternion? rot = pose.Rotation.HasValue ? headRot * pose.Rotation.Value : (Quaternion?)null;
+                var raw = ToTrackingSpace(pose.Position.Value);
+                if (!raw.HasValue)
+                {
+                    payloads.Add($"{name} picking axis convention");
+                    continue;
+                }
+                Vector3? world = trackingSpace.TransformPoint(raw.Value);
+                Quaternion? rot = Quaternion.identity;
                 if (!world.HasValue || !rot.HasValue)
                 {
                     payloads.Add($"{name} not located");
@@ -480,6 +486,61 @@ namespace Cobot
             xs.Sort(); ys.Sort(); zs.Sort();
             var m = xs.Count / 2;
             return new Vector3(xs[m], ys[m], zs[m]);
+        }
+
+        // The code positions came out mirrored or turned against the hands (right spacing and height, 1-2 m off
+        // on the table). A code is only detected while the headset looks at it, so the right axis convention is
+        // the one that puts it in front of the head and close. Vote over the first samples, then keep it.
+        static readonly string[] Conventions = { "as is", "z flipped", "x flipped", "turned 180" };
+        readonly int[] votes = new int[4];
+        int convention = -1;
+        int checks;
+
+        static Vector3 Apply(int c, Vector3 p) => c switch
+        {
+            1 => new Vector3(p.x, p.y, -p.z),
+            2 => new Vector3(-p.x, p.y, p.z),
+            3 => new Vector3(-p.x, p.y, -p.z),
+            _ => p,
+        };
+
+        Vector3? ToTrackingSpace(Vector3 p)
+        {
+            if (convention >= 0)
+                return Apply(convention, p);
+            if (centerEye == null)
+            {
+                var rig = FindAnyObjectByType<OVRCameraRig>();
+                if (rig != null)
+                    centerEye = rig.centerEyeAnchor;
+            }
+            if (centerEye == null)
+                return null;
+            var head = trackingSpace.InverseTransformPoint(centerEye.position);
+            var fwd = trackingSpace.InverseTransformDirection(centerEye.forward);
+            var line = "";
+            for (var c = 0; c < 4; c++)
+            {
+                var d = Apply(c, p) - head;
+                var cos = Vector3.Dot(d.normalized, fwd);
+                line += $"{Conventions[c]} {d.magnitude:F2} m, cos {cos:F2}; ";
+                if (d.magnitude < 1.2f && cos > 0.6f)
+                    votes[c]++;
+            }
+            var total = votes[0] + votes[1] + votes[2] + votes[3];
+            if (total >= 20)
+            {
+                var best = 0;
+                for (var c = 1; c < 4; c++)
+                    if (votes[c] > votes[best])
+                        best = c;
+                convention = best;
+                Debug.Log($"[QrCalibration] axis convention: {Conventions[best]} (votes {votes[0]} {votes[1]} {votes[2]} {votes[3]}); last sample {line}");
+                return Apply(convention, p);
+            }
+            if (checks++ % 10 == 0)
+                Debug.Log($"[QrCalibration] convention check: {line}");
+            return null;
         }
 
         Transform centerEye;
