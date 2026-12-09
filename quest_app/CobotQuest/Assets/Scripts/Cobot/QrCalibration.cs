@@ -51,6 +51,7 @@ namespace Cobot
 
         WorldAnchor anchor;
         Camera cam;
+        Transform trackingSpace;
         OVRAnchor.Tracker tracker;
         bool trackerReady, fetching, permissionAsked;
         float nextFetch, nextSample, eligibleSince = -1f;
@@ -239,6 +240,12 @@ namespace Cobot
         {
             if (cam == null)
                 cam = Camera.main;
+            if (trackingSpace == null)
+            {
+                var rig = FindAnyObjectByType<OVRCameraRig>();
+                if (rig != null)
+                    trackingSpace = rig.trackingSpace;
+            }
             var payloads = new List<string>();
             foreach (var t in trackables)
             {
@@ -267,13 +274,15 @@ namespace Cobot
                         EnableLocatable(loc, t.Uuid);
                     continue;
                 }
-                if (!loc.TryGetSceneAnchorPose(out var pose) || !pose.IsPositionTracked || cam == null)
+                if (!loc.TryGetSceneAnchorPose(out var pose) || !pose.IsPositionTracked || trackingSpace == null)
                 {
                     payloads.Add($"{name} not located");
                     continue;
                 }
-                var world = pose.ComputeWorldPosition(cam);
-                var rot = pose.ComputeWorldRotation(cam);
+                // tracking space -> Unity world through the camera rig. The Camera overloads go through the head
+                // pose of the XR node, which here comes from another origin (the frame landed about a meter off)
+                var world = pose.ComputeWorldPosition(trackingSpace);
+                var rot = pose.ComputeWorldRotation(trackingSpace);
                 if (!world.HasValue || !rot.HasValue)
                 {
                     payloads.Add($"{name} not located");
