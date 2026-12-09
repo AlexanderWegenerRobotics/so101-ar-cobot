@@ -74,6 +74,9 @@ def make_camera(backend=None, cfg=None, world=None):
     )
     if backend == "real":
         from lerobot.cameras.realsense import RealSenseCamera, RealSenseCameraConfig
+        real = cfg.get("realsense", {})
+        common.update({k: (str(real[k]) if k == "serial_number_or_name" else real[k])
+                       for k in ("serial_number_or_name", "fps", "width", "height") if k in real})
         return RealSenseCamera(RealSenseCameraConfig(**common))
     if backend == "opencv":
         from lerobot.cameras.opencv import OpenCVCamera, OpenCVCameraConfig

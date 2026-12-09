@@ -9,6 +9,14 @@ use_depth: false
 rotation: 0
 warmup_s: 1
 
+# The real RealSense (make_camera("real")): replaces the values above, which stay the sim camera's (a D435i model).
+# A D455's color camera has at most 1280x800.
+realsense:
+  serial_number_or_name: "Intel RealSense D455"
+  fps: 30
+  width: 1280
+  height: 800
+
 # Plain USB webcam instead of the RealSense: make_camera("opencv"), in launch.yaml `camera: opencv` on the object
 # publisher. index_or_path from `lerobot-find-cameras opencv`.
 opencv:
