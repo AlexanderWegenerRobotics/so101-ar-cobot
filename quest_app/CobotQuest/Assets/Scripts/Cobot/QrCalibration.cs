@@ -304,8 +304,11 @@ namespace Cobot
                     reported.Add(text + t.Uuid);
                     Debug.Log(!hasBox ? $"[QrCalibration] {name} has no bounds, using the anchor position" : $"[QrCalibration] {name} bounds center ({box.center.x * 1000:F1}, {box.center.y * 1000:F1}) mm, size {box.width * 1000:F1} x {box.height * 1000:F1} mm, plate code {Markers[IndexOf(text)].size * 1000:F1} mm");
                 }
-                if (!samples.TryGetValue(text, out var q))
-                    samples[text] = q = new Queue<Vector3>();
+                // one queue per detected code, not per payload: a second print of the same code elsewhere in the
+                // room stays separate, and TryLock picks the copies that fit the plate
+                var key = text + "|" + t.Uuid;
+                if (!samples.TryGetValue(key, out var q))
+                    samples[key] = q = new Queue<Vector3>();
                 q.Enqueue(world.Value);
                 while (q.Count > Window)
                     q.Dequeue();
@@ -322,19 +325,71 @@ namespace Cobot
 
         void TryLock()
         {
+            // candidates per plate code: every detected copy with enough samples
+            var candidates = new List<List<Vector3>>();
+            var copies = new List<string>();
+            foreach (var m in Markers)
+            {
+                var list = new List<Vector3>();
+                foreach (var kv in samples)
+                    if (kv.Key.StartsWith(m.payload + "|") && kv.Value.Count >= MinSamples)
+                        list.Add(Median(kv.Value));
+                candidates.Add(list);
+                if (list.Count > 1)
+                    copies.Add($"{m.payload.Substring(6)} x{list.Count}");
+            }
+            // every way of picking at most one copy per code; most codes first, then the best fit
             var local = new List<double[]>();
             var world = new List<double[]>();
             var seen = new List<string>();
-            foreach (var m in Markers)
+            var bestRms = double.PositiveInfinity;
+            var pick = new int[Markers.Length];
+            void Search(int i)
             {
-                if (!samples.TryGetValue(m.payload, out var q) || q.Count < MinSamples)
-                    continue;
-                var mean = Median(q);
-                var l = BaseFrame.ToUnity(m.pos.x, m.pos.y, m.pos.z);
-                local.Add(new double[] { l.x, l.y, l.z });
-                world.Add(new double[] { mean.x, mean.y, mean.z });
-                seen.Add(m.payload.Substring(6));
+                if (i == Markers.Length)
+                {
+                    var l = new List<double[]>();
+                    var w = new List<double[]>();
+                    var names = new List<string>();
+                    for (var k = 0; k < Markers.Length; k++)
+                    {
+                        if (pick[k] < 0)
+                            continue;
+                        var m = Markers[k];
+                        var u = BaseFrame.ToUnity(m.pos.x, m.pos.y, m.pos.z);
+                        var c = candidates[k][pick[k]];
+                        l.Add(new double[] { u.x, u.y, u.z });
+                        w.Add(new double[] { c.x, c.y, c.z });
+                        names.Add(m.payload.Substring(6));
+                    }
+                    if (l.Count < MinMarkers)
+                        return;
+                    if (!QrFit.Solve(l.ToArray(), w.ToArray(), out _, out _, out var r))
+                        return;
+                    // a set that fits beats one that does not, then more codes, then the smaller error
+                    var fits = r <= MaxRms;
+                    var bestFits = bestRms <= MaxRms;
+                    var better = fits != bestFits ? fits
+                        : l.Count != local.Count ? l.Count > local.Count
+                        : r < bestRms;
+                    if (better)
+                    {
+                        bestRms = r;
+                        local = l;
+                        world = w;
+                        seen = names;
+                    }
+                    return;
+                }
+                for (var c = -1; c < candidates[i].Count; c++)
+                {
+                    pick[i] = c;
+                    Search(i + 1);
+                }
             }
+            Search(0);
+            if (copies.Count > 0 && !Locked)
+                found += $" (copies: {string.Join(", ", copies)}, picking the ones that fit)";
             var seenText = seen.Count > 0 ? string.Join(" ", seen) : "none";
             if (local.Count < MinMarkers)
             {
