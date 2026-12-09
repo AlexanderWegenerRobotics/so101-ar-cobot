@@ -279,10 +279,11 @@ namespace Cobot
                     payloads.Add($"{name} not located");
                     continue;
                 }
-                // tracking space -> Unity world through the camera rig. The Camera overloads go through the head
-                // pose of the XR node, which here comes from another origin (the frame landed about a meter off)
-                var world = pose.ComputeWorldPosition(trackingSpace);
-                var rot = pose.ComputeWorldRotation(trackingSpace);
+                // The code pose is in OVRPlugin's tracking origin, which under Unity OpenXR is not the rig's tracking
+                // space (another origin and yaw, same floor: the frame landed 1-2 m off, at the right height). Go
+                // through the head, which both know: head pose in OVRPlugin's origin and the center eye in Unity.
+                var world = ToWorld(pose.Position.Value, out var headRot);
+                Quaternion? rot = pose.Rotation.HasValue ? headRot * pose.Rotation.Value : (Quaternion?)null;
                 if (!world.HasValue || !rot.HasValue)
                 {
                     payloads.Add($"{name} not located");
@@ -479,6 +480,35 @@ namespace Cobot
             xs.Sort(); ys.Sort(); zs.Sort();
             var m = xs.Count / 2;
             return new Vector3(xs[m], ys[m], zs[m]);
+        }
+
+        Transform centerEye;
+        bool loggedOrigin;
+
+        // a point in OVRPlugin's tracking origin to Unity world; headRot takes a rotation along
+        Vector3? ToWorld(Vector3 p, out Quaternion headRot)
+        {
+            headRot = Quaternion.identity;
+            if (centerEye == null)
+            {
+                var rig = FindAnyObjectByType<OVRCameraRig>();
+                if (rig != null)
+                    centerEye = rig.centerEyeAnchor;
+            }
+            if (centerEye == null)
+                return null;
+            var head = OVRPlugin.GetNodePose(OVRPlugin.Node.EyeCenter, OVRPlugin.Step.Render).ToOVRPose();
+            if (head.orientation == Quaternion.identity && head.position == Vector3.zero)
+                return null;
+            var inv = Quaternion.Inverse(head.orientation);
+            headRot = centerEye.rotation * inv;
+            var world = centerEye.TransformPoint(inv * (p - head.position));
+            if (!loggedOrigin && trackingSpace != null)
+            {
+                loggedOrigin = true;
+                Debug.Log($"[QrCalibration] OVRPlugin origin against the rig's tracking space: a code at {trackingSpace.TransformPoint(p):F3} through the rig is at {world:F3} through the head");
+            }
+            return world;
         }
 
         static int IndexOf(string payload)
