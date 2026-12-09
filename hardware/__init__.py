@@ -93,7 +93,7 @@ def camera_intrinsics(camera, depth=False):
     if hasattr(camera, "intrinsics"):
         return camera.intrinsics(depth)
     if not hasattr(camera, "rs_profile"):
-        return load_camera_config()["opencv"]["intrinsics"]
+        return load_camera_config()[getattr(camera, "config_block", "opencv")]["intrinsics"]
     import pyrealsense2 as rs
     stream = rs.stream.depth if depth else rs.stream.color
     i = camera.rs_profile.get_stream(stream).as_video_stream_profile().get_intrinsics()
