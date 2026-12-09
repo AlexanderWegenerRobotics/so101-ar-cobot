@@ -20,3 +20,14 @@ opencv:
   # focal length on a 5.76 mm wide sensor, no distortion). Good enough near the table plane because the base plate
   # QR codes fix the view; calibrate before trusting positions of anything higher.
   intrinsics: {width: 1920, height: 1080, fx: 1200.0, fy: 1200.0, cx: 960.0, cy: 540.0, coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]}
+
+# Fixed USB webcam over the desk (launch profile real_overhead): sees the whole desk, its pose comes from the three
+# base plate QR codes at start. index_or_path from `lerobot-find-cameras opencv`.
+overhead:
+  index_or_path: 2
+  fps: 30
+  width: 1280
+  height: 720
+  # First guess for a typical webcam (about 70 deg wide), not a calibration: good near the QR codes, a few mm off
+  # toward the image edges.
+  intrinsics: {width: 1280, height: 720, fx: 900.0, fy: 900.0, cx: 640.0, cy: 360.0, coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]}
