@@ -18,7 +18,7 @@ from hardware import camera_intrinsics, make_camera
 from perception import load_perception_config
 from perception.apriltag import camera_matrix
 from perception.apriltag_tracker import AprilTagTracker, build_registry
-from perception.qr_extrinsics import camera_pose, load_markers
+from perception.qr_extrinsics import LAST_POSE, camera_pose, load_markers
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -52,6 +52,8 @@ def main():
                   f"and W3 are all in view and not covered by the arm (arm at home)")
             return
         print(f"plate QR codes seen: {found}; camera at {np.round(pose.pos, 3)} m in the base frame")
+        LAST_POSE.write_text(json.dumps({"pos": pose.pos.tolist(), "quat": pose.quat.tolist(), "codes": found,
+                                         "stamp": time.time()}))
 
         cfg = load_perception_config()
         manifest = json.loads((ROOT / cfg["manifest"]).read_text())

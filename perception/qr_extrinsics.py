@@ -61,17 +61,37 @@ def camera_pose(gray, K, dist=None, markers=None, min_markers=2):
     return Pose.from_rotation(pos, R_wc), sorted(found)
 
 
-def calibrate_camera(camera, attempts=30, delay=0.1):
+LAST_POSE = ROOT / "logs" / "table_camera_pose.json"
+
+
+def calibrate_camera(camera, attempts=50, delay=0.1):
+    """Camera pose in the base frame from the plate QR codes. Each pose found is saved; when the codes are covered
+    (arm over the plate at startup) the last saved pose is used instead, which is right as long as the camera has not
+    moved since."""
+    import json
+    import logging
+    log = logging.getLogger("object_publisher")
     intrinsics = camera_intrinsics(camera)
     K = camera_matrix(intrinsics)
     dist = np.array(intrinsics["coeffs"])
     markers = load_markers()
+    found = []
     for _ in range(attempts):
         gray = cv2.cvtColor(camera.read_latest(), cv2.COLOR_RGB2GRAY)
-        pose, _ = camera_pose(gray, K, dist, markers)
+        pose, found = camera_pose(gray, K, dist, markers)
         if pose is not None:
+            LAST_POSE.parent.mkdir(exist_ok=True)
+            LAST_POSE.write_text(json.dumps({"pos": pose.pos.tolist(), "quat": pose.quat.tolist(), "codes": found,
+                                             "stamp": time.time()}))
+            log.info(f"table camera at {np.round(pose.pos, 3).tolist()} from {found}")
             return pose
         time.sleep(delay)
+    if LAST_POSE.exists():
+        saved = json.loads(LAST_POSE.read_text())
+        age = (time.time() - saved["stamp"]) / 60
+        log.warning(f"plate codes seen now: {found or 'none'}; using the camera pose saved {age:.0f} min ago "
+                    f"({np.round(saved['pos'], 3).tolist()}), right only if the camera has not moved")
+        return Pose(np.array(saved["pos"]), np.array(saved["quat"]))
     raise RuntimeError("camera calibration failed, fewer than two plate QR codes visible")
 
 
