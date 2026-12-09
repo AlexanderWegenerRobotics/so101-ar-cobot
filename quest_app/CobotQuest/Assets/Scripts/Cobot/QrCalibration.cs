@@ -216,7 +216,7 @@ namespace Cobot
                         EnableLocatable(loc, t.Uuid);
                     continue;
                 }
-                if (!loc.TryGetSceneAnchorPose(out var pose) || !pose.Position.HasValue || cam == null)
+                if (!loc.TryGetSceneAnchorPose(out var pose) || !pose.IsPositionTracked || cam == null)
                 {
                     payloads.Add($"{name} not located");
                     continue;
@@ -252,9 +252,7 @@ namespace Cobot
             {
                 if (!samples.TryGetValue(m.payload, out var q) || q.Count < MinSamples)
                     continue;
-                var mean = Vector3.zero;
-                foreach (var p in q)
-                    mean += p / q.Count;
+                var mean = Median(q);
                 var l = BaseFrame.ToUnity(m.pos.x, m.pos.y, m.pos.z);
                 local.Add(new double[] { l.x, l.y, l.z });
                 world.Add(new double[] { mean.x, mean.y, mean.z });
@@ -271,7 +269,7 @@ namespace Cobot
                 return;
             if (rms > MaxRms)
             {
-                status = $"QR: {seenText} do not fit ({rms * 1000:F0} mm), check the stickers";
+                status = $"QR: {seenText} do not fit ({rms * 1000:F0} mm), {Distances(local, world)}";
                 eligibleSince = -1f;
                 return;
             }
@@ -286,6 +284,27 @@ namespace Cobot
             Locked = true;
             status = $"QR locked: {seenText}, fit {rms * 1000:F1} mm (B: scan again)";
             Debug.Log($"[QrCalibration] {status}, pos {anchor.transform.position:F3}, yaw {yaw:F1}");
+        }
+
+        static string Distances(List<double[]> local, List<double[]> world)
+        {
+            var parts = new List<string>();
+            for (var i = 0; i < local.Count; i++)
+                for (var j = i + 1; j < local.Count; j++)
+                    parts.Add($"{Dist(world[i], world[j]) * 1000:F0}/{Dist(local[i], local[j]) * 1000:F0}");
+            return "measured/plate mm " + string.Join(" ", parts);
+        }
+
+        static double Dist(double[] a, double[] b) =>
+            System.Math.Sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+
+        static Vector3 Median(Queue<Vector3> q)
+        {
+            var xs = new List<float>(); var ys = new List<float>(); var zs = new List<float>();
+            foreach (var p in q) { xs.Add(p.x); ys.Add(p.y); zs.Add(p.z); }
+            xs.Sort(); ys.Sort(); zs.Sort();
+            var m = xs.Count / 2;
+            return new Vector3(xs[m], ys[m], zs[m]);
         }
 
         static int IndexOf(string payload)
