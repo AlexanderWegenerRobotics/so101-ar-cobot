@@ -240,10 +240,19 @@ namespace Cobot
                     catch (System.InvalidOperationException) { }
                 }
                 if (hasBox)
-                    world = world.Value + rot.Value * new Vector3(box.center.x, box.center.y, 0f);
-                if (!reported.Contains(text))
                 {
-                    reported.Add(text);
+                    // another print of the same code lying around (old sheet, cut stickers) has another size
+                    var plateSize = Markers[IndexOf(text)].size;
+                    if (Mathf.Abs(box.width - plateSize) > 0.2f * plateSize)
+                    {
+                        payloads.Add($"{name} wrong size {box.width * 1000:F0} mm, ignored");
+                        continue;
+                    }
+                    world = world.Value + rot.Value * new Vector3(box.center.x, box.center.y, 0f);
+                }
+                if (!reported.Contains(text + t.Uuid))
+                {
+                    reported.Add(text + t.Uuid);
                     Debug.Log(!hasBox ? $"[QrCalibration] {name} has no bounds, using the anchor position" : $"[QrCalibration] {name} bounds center ({box.center.x * 1000:F1}, {box.center.y * 1000:F1}) mm, size {box.width * 1000:F1} x {box.height * 1000:F1} mm, plate code {Markers[IndexOf(text)].size * 1000:F1} mm");
                 }
                 if (!samples.TryGetValue(text, out var q))
