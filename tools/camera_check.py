@@ -48,7 +48,7 @@ def main():
             pose, found = camera_pose(gray, K, dist, markers)
             time.sleep(0.1)
         if pose is None:
-            print(f"plate QR codes seen: {found or 'none'} (need all three). Look at {out}: move the camera so W1, W2 "
+            print(f"plate QR codes seen: {found or 'none'} (need at least two). Look at {out}: move the camera so W1, W2 "
                   f"and W3 are all in view and not covered by the arm (arm at home)")
             return
         print(f"plate QR codes seen: {found}; camera at {np.round(pose.pos, 3)} m in the base frame")

@@ -35,7 +35,7 @@ def detect(gray, markers):
     return found
 
 
-def camera_pose(gray, K, dist=None, markers=None, min_markers=3):
+def camera_pose(gray, K, dist=None, markers=None, min_markers=2):
     markers = markers or load_markers()
     found = detect(gray, markers)
     if len(found) < min_markers:
@@ -62,7 +62,7 @@ def calibrate_camera(camera, attempts=30, delay=0.1):
         if pose is not None:
             return pose
         time.sleep(delay)
-    raise RuntimeError("camera calibration failed, the three plate QR codes are not all visible")
+    raise RuntimeError("camera calibration failed, fewer than two plate QR codes visible")
 
 
 def sim_check():
