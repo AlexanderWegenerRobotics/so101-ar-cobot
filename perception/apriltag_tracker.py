@@ -120,12 +120,16 @@ def live_check(backend):
     finally:
         tracker.close()
 
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--sim", action="store_true")
+    parser.add_argument("--camera", help="live check with this camera from config/camera.yaml, e.g. overhead")
     args = parser.parse_args()
     if args.sim:
         sim_check()
+    elif args.camera:
+        live_check(args.camera)
 
 
 if __name__ == "__main__":
