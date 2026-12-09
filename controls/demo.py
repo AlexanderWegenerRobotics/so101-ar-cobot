@@ -4,6 +4,7 @@
     python -m controls.demo                # sort every cube the robot may lift
     python -m controls.demo --tag 12       # one cube
     python -m controls.demo --home         # just go home
+    python -m controls.demo --zero         # every arm joint at 0: upper arm straight up, forearm and gripper forward
     python -m controls.demo --pose 0.20 0 0.05   # tool to x y z (m, base frame), pointing straight down
     python -m controls.demo --pose 0.20 0 0.05 --gripper 60   # the same, then set the gripper (0 closed, 100 open)
     python -m controls.demo --hover 10     # gripper 2 cm above the center of tag 10 (--above 0.06: higher)
@@ -27,13 +28,16 @@ import time
 
 import numpy as np
 
+from hardware import load_robot_config
 from interfaces.bus import Publisher, Subscriber
 from interfaces.messages import ArmGoal, Topic, ToolTarget
 from interfaces.transforms import quat_to_matrix
+from task.node import jaw_direction
 from task.objects import load_objects, target_bin
 
 LOOK_JOINTS = {"shoulder_lift": -55.0, "elbow_flex": 25.0, "wrist_flex": 90.0, "wrist_roll": -90.0}
 LOOK_TIME = 1.5
+ZERO_JOINTS = {"shoulder_pan": 0.0, "shoulder_lift": 0.0, "elbow_flex": 0.0, "wrist_flex": 0.0, "wrist_roll": 0.0}
 GRIPPER_OPEN = 60.0
 GRIPPER_CLOSED = 0.0
 GRIPPER_EMPTY = 6.0
@@ -41,6 +45,7 @@ LOST_DISTANCE = 0.05
 FRESH_TIME = 0.3
 MAX_TILT_DEG = 15.0
 BIN_HALF = 0.055
+SIGHTING_TIMEOUT = 3.0   # s, wait this long for a fresh camera reading of a cube
 PAN_AXIS = (0.0388, 0.0)
 _ids = itertools.count(1)
 
@@ -121,7 +126,9 @@ class Arm:
         return self.run("pose", ToolTarget([float(v) for v in pos], pitch, roll), gripper, speed, label, monitor)
 
 
-def holding_monitor(arm, tag):
+def holding_monitor(arm, tag, lost_distance=LOST_DISTANCE):
+    """lost_distance 0: no camera check, the gripper reading alone (the overhead camera sees a lifted cube's small tag
+    as lying on the table, centimeters away from the gripper that holds it)."""
     def check():
         g = arm.gripper()
         if g is not None and g < GRIPPER_EMPTY:
@@ -131,10 +138,44 @@ def holding_monitor(arm, tag):
         seen_now = obj is not None and time.time() - obj.stamp < FRESH_TIME
         if seen_now and st is not None and st.tool is not None:
             d = float(np.linalg.norm(np.asarray(obj.pose.pos) - np.asarray(st.tool.pos)))
-            if d > LOST_DISTANCE:
+            if lost_distance and d > lost_distance:
                 return f"cube {d * 100:.0f} cm away from the gripper"
         return None
     return check
+
+
+def fresh_sighting(arm, tag, since, timeout=SIGHTING_TIMEOUT):
+    """The camera's reading of tag taken after `since`, or None if none comes within timeout (the overhead camera
+    reads small tags a few times a second, and an older reading can be from before the move)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        obj = arm.objects().get(tag)
+        if obj is not None and obj.stamp >= since:
+            return obj
+        time.sleep(0.2)
+    return None
+
+
+def rest_joints(side):
+    """The arm's resting pose (robot.yaml real_home_qpos, else home_qpos) in joint degrees: side 1 as configured,
+    side -1 turned to the other side of the base."""
+    cfg = load_robot_config()
+    q = cfg.get("real_home_qpos", cfg["home_qpos"])
+    joints = {j: math.degrees(v) for j, v in zip(ZERO_JOINTS, q)}
+    joints["shoulder_pan"] *= side
+    return joints
+
+
+def locate(arm, tag):
+    """A fresh camera reading of tag, taken with the arm resting on one side of the base and, if the folded arm hid
+    the cube there, on the other side. None if neither sees it."""
+    for side in (1, -1):
+        arm.run("joints", joints=rest_joints(side), label="look from rest")
+        obj = fresh_sighting(arm, tag, time.time())
+        if obj is not None:
+            return obj
+        print(f"  tag {tag} not seen with the arm resting on this side")
+    return None
 
 
 def in_bin(obj, bin_obj):
@@ -142,16 +183,21 @@ def in_bin(obj, bin_obj):
 
 
 def attempt(arm, cube, a, bin_id):
-    objs = arm.objects()
-    obj, bin_obj = objs[cube.tag_id], objs[bin_id]
+    obj = locate(arm, cube.tag_id)   # where the cube is now, not where it was last seen
+    if obj is None:
+        raise Lost("cube not seen from either side")
+    bin_obj = arm.objects()[bin_id]
     p = np.asarray(obj.pose.pos, float)
     roll, tilt = cube_grasp(p, obj.pose.quat)
     if tilt > MAX_TILT_DEG:
         raise Lost(f"cube is tilted {tilt:.0f} deg, cannot grasp from the top")
-    grasp = p + [0, 0, a.grasp_offset]
+    # grasp height from the cube's size (it rests on the table), not the camera's height estimate, which is a few
+    # centimeters off for small tags far away (as in the task node)
+    grasp = np.array([p[0], p[1], cube.size / 2 + a.grasp_offset])
+    grasp[:2] += a.grasp_shift * jaw_direction(p, obj.pose.quat, PAN_AXIS)   # cube between the jaws
     above = grasp + [0, 0, a.approach]
     print(f"  cube at {np.round(p, 3).tolist()}, roll {math.degrees(roll):.0f} deg")
-    hold = holding_monitor(arm, cube.tag_id)
+    hold = holding_monitor(arm, cube.tag_id, a.lost_distance)
     if not arm.pose(above, roll=roll, gripper=a.grasp_open, speed=a.speed, label="above cube"):
         return False
     if not arm.pose(grasp, roll=roll, speed=a.speed / 2, label="descend"):
@@ -166,8 +212,9 @@ def attempt(arm, cube, a, bin_id):
                     monitor=hold):
         return False
     arm.run("gripper", gripper=GRIPPER_OPEN, label="release")
-    time.sleep(0.5)
-    final = arm.objects()[cube.tag_id]
+    final = locate(arm, cube.tag_id)   # the arm rests out of the camera's view of the bin first
+    if final is None:
+        raise Lost("cube not seen after the release")
     if not in_bin(final, bin_obj):
         raise Lost(f"released but the cube is at {np.round(final.pose.pos, 3).tolist()}, not in the bin")
     print(f"  in the bin at {np.round(final.pose.pos, 3).tolist()}")
@@ -199,6 +246,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tag", type=int, action="append")
     ap.add_argument("--home", action="store_true")
+    ap.add_argument("--zero", action="store_true", help="every arm joint at 0, to compare the real arm with the model")
     ap.add_argument("--pose", type=float, nargs=3, metavar=("X", "Y", "Z"))
     ap.add_argument("--gripper", type=float, help="with --pose: gripper opening after the move")
     ap.add_argument("--look", type=float, metavar="PAN_DEG")
@@ -208,9 +256,13 @@ def main():
     ap.add_argument("--speed", type=float, default=0.15)
     ap.add_argument("--grasp-offset", type=float, default=0.0, help="tool z relative to the cube center")
     ap.add_argument("--grasp-open", type=float, default=GRIPPER_OPEN, help="gripper opening on the way down (0-100)")
+    ap.add_argument("--grasp-shift", type=float, default=0.0,
+                    help="grasp point moved this far (m) toward the opening jaw; negative: toward the fixed jaw")
     ap.add_argument("--approach", type=float, default=0.06)
     ap.add_argument("--drop-height", type=float, default=0.10, help="tool z above the bin floor")
     ap.add_argument("--attempts", type=int, default=3)
+    ap.add_argument("--lost-distance", type=float, default=LOST_DISTANCE,
+                    help="carrying: stop if the camera sees the cube this far (m) from the gripper; 0: gripper only")
     a = ap.parse_args()
 
     arm = Arm()
@@ -219,6 +271,13 @@ def main():
         return
     if a.pose:
         arm.pose(a.pose, gripper=a.gripper, speed=a.speed, label="pose")
+        time.sleep(0.5)
+        st = arm.state()
+        if st is not None and st.tool is not None:
+            print(f"the joint angles put the tool at {np.round(st.tool.pos, 3).tolist()} (asked {a.pose})")
+        return
+    if a.zero:
+        arm.run("joints", joints=ZERO_JOINTS, speed=a.speed, label="zero")
         return
     if a.hover is not None:
         obj = arm.objects().get(a.hover)
@@ -250,10 +309,11 @@ def main():
             print(f"  skipped, {cube.reason} (for the human)")
             continue
         objs = arm.objects()
-        if tag not in objs or b.tag_id not in objs:
-            print("  not visible")
+        if b.tag_id not in objs and locate(arm, b.tag_id) is None:
+            print(f"  {b.name} tag not visible (in the camera's view, not hidden by the arm?)")
             continue
-        if in_bin(objs[tag], objs[b.tag_id]):
+        objs = arm.objects()
+        if tag in objs and in_bin(objs[tag], objs[b.tag_id]):
             print("  already in the bin")
             continue
         if pick_and_place(arm, cube, b.tag_id, a):

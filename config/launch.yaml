@@ -129,8 +129,10 @@ profiles:
       - node: hardware.workspace:WorkspacePublisher
       - node: estimation.node:HandStateEstimator
       - node: task.node:TaskManager
-        params: {autostart: false, alpha: 0.5, speed: 0.15, nominal_bins: true, grasp_offset: -0.003,
-                 grasp_open: 30}
+        params: {autostart: false, alpha: 0.5, speed: 0.15, nominal_bins: true, grasp_offset: -0.015,
+                 grasp_open: 40, grasp_shift: -0.015, lost_distance: 0, drop_z: 0.02}
+                 # lost_distance 0: the overhead camera cannot judge a lifted cube; drop_z 0.02: set down on the flat
+                 # bin tag; grasp_shift -0.015: the cube between the jaws, not under the fixed jaw
       - node: interfaces.quest_bridge:QuestBridge
 
   real_overhead:   # the real SO-101 with the webcam over the desk and NO safety checks (pass-through supervisor), no
@@ -152,8 +154,10 @@ profiles:
         params: {backend: real, gripper_speed: 300, gripper_settle: 0.25}
       - node: hardware.workspace:WorkspacePublisher
       - node: task.node:TaskManager
-        params: {autostart: false, alpha: 1.0, speed: 0.15, nominal_bins: true, grasp_offset: -0.003,
-                 grasp_open: 30}
+        params: {autostart: false, alpha: 1.0, speed: 0.15, nominal_bins: true, grasp_offset: -0.015,
+                 grasp_open: 40, grasp_shift: -0.015, lost_distance: 0, drop_z: 0.02}
+                 # lost_distance 0: the overhead camera cannot judge a lifted cube; drop_z 0.02: set down on the flat
+                 # bin tag; grasp_shift -0.015: the cube between the jaws, not under the fixed jaw
 
   real_quest_nocubes:   # arm, supervisor and Quest hands only, no camera and no task: drive the arm with
                         # python -m controls.demo and check that your hand slows and stops it

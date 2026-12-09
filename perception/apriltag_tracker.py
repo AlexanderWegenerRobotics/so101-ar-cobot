@@ -29,7 +29,7 @@ def build_registry(manifest):
     return registry
 
 
-LIFTED = 0.04   # m, a tag this far above its resting height is taken as lifted
+LIFTED = 0.04   # m, a tag this far above its resting height is taken as lifted (camera.yaml lifted_above overrides)
 
 
 def point_at_height(origin, point, height):
@@ -40,13 +40,14 @@ def point_at_height(origin, point, height):
 class AprilTagTracker:
     source = "apriltag"
 
-    def __init__(self, camera, T_base_camera, registry, family, correction=None, small_tags=False):
+    def __init__(self, camera, T_base_camera, registry, family, correction=None, small_tags=False, lifted_above=LIFTED):
         self.camera = camera
         # camera (x, y) -> where the arm reaches, 2x3 (camera.yaml arm_correction, from tools/calibrate_pick.py)
         self.correction = np.asarray(correction, float) if correction is not None else None
         self.T_base_camera = T_base_camera
         self.registry = registry
         self.small_tags = small_tags   # camera.yaml small_tags: tags only about 20 px wide in this camera's image
+        self.lifted_above = lifted_above   # small tags: their distance estimate is a few cm off, so a higher margin
         self.detector = make_detector(family, small_tags)
         i = camera_intrinsics(camera)
         self.K = np.array([[i["fx"], 0, i["cx"]], [0, i["fy"], i["cy"]], [0, 0, 1]])
@@ -89,7 +90,7 @@ class AprilTagTracker:
         tag_in_base = self.T_base_camera * tag_in_camera
         yaw = tag_in_base.yaw()
         quat = [np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)]
-        if tag_in_base.pos[2] > spec.tag_height + LIFTED:
+        if tag_in_base.pos[2] > spec.tag_height + self.lifted_above:
             # lifted (in the gripper or a hand): the ray to the table plane would put it far behind its real place,
             # so take the tag's own distance estimate, less exact but right in height
             x, y, z = tag_in_base.pos

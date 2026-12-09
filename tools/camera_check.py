@@ -18,7 +18,7 @@ import numpy as np
 from hardware import camera_intrinsics, load_camera_config, make_camera
 from perception import load_perception_config
 from perception.apriltag import camera_matrix, detect_tags, make_detector
-from perception.apriltag_tracker import AprilTagTracker, build_registry
+from perception.apriltag_tracker import LIFTED, AprilTagTracker, build_registry
 from perception.qr_extrinsics import LAST_POSE, camera_pose, detect, load_markers
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,7 +58,8 @@ def main():
     try:
         markers = load_markers()
         manifest = json.loads((ROOT / load_perception_config()["manifest"]).read_text())
-        small_tags = load_camera_config().get(args.camera, {}).get("small_tags", False)
+        camera_cfg = load_camera_config().get(args.camera, {})
+        small_tags = camera_cfg.get("small_tags", False)
         if args.live:
             live_view(camera, markers, manifest["tag_family"], small_tags)
         frame = camera.read_latest()
@@ -83,7 +84,8 @@ def main():
         LAST_POSE.write_text(json.dumps({"pos": pose.pos.tolist(), "quat": pose.quat.tolist(), "codes": found,
                                          "stamp": time.time()}))
 
-        tracker = AprilTagTracker(camera, pose, build_registry(manifest), manifest["tag_family"], small_tags=small_tags)
+        tracker = AprilTagTracker(camera, pose, build_registry(manifest), manifest["tag_family"], small_tags=small_tags,
+                                  lifted_above=camera_cfg.get("lifted_above", LIFTED))
         seen = {}
         t_end = time.time() + 3.0
         while time.time() < t_end:

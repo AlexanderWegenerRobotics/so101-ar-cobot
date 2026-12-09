@@ -66,6 +66,20 @@ def cube_grasp(pos, quat, pan_axis):
     return (r + math.pi / 4) % (math.pi / 2) - math.pi / 4, tilt
 
 
+def jaw_direction(pos, quat, pan_axis):
+    """Unit vector (x, y) the moving jaw opens toward, at the grasp roll of cube_grasp: the roll lines the jaws up
+    with the cube faces, so it is the cube face normal closest to the arm's sideways direction (the opening at roll 0).
+    """
+    R = quat_to_matrix(quat)
+    up = int(np.argmax(np.abs(R[2])))
+    side = R[:2, (up + 1) % 3]
+    side = side / np.linalg.norm(side)
+    arm_yaw = math.atan2(pos[1] - pan_axis[1], pos[0] - pan_axis[0])
+    sideways = np.array([-math.sin(arm_yaw), math.cos(arm_yaw)])
+    normals = [side, -side, np.array([-side[1], side[0]]), np.array([side[1], -side[0]])]
+    return max(normals, key=lambda n: float(n @ sideways))
+
+
 class CubeTrack:
     def __init__(self, cube, bin_):
         self.cube = cube
@@ -130,6 +144,7 @@ class TaskManager(Node):
         self.pan_axis = self.kin.pan_axis[:2].copy()
         self.speed = p.get("speed", 0.25)
         self.approach = p.get("approach", 0.06)
+        self.grasp_shift = p.get("grasp_shift", 0.0)   # m, grasp point toward the opening jaw (negative: fixed jaw)
         self.grasp_offset = p.get("grasp_offset", 0.0)   # m, tool z relative to the cube center (negative = lower)
         self.grasp_open = p.get("grasp_open", GRIPPER_OPEN)   # gripper opening (0 closed, 100 open) on the way down
         self.allocator = Allocator(AllocatorConfig(alpha=p.get("alpha", 0.5),
@@ -512,6 +527,7 @@ class TaskManager(Node):
             j.roll, _ = cube_grasp(tr.pos, tr.quat, self.pan_axis)
             # the robot only picks cubes lying on the table: their height is known, the camera's depth is not exact
             j.grasp_pos = np.array([tr.pos[0], tr.pos[1], tr.cube.size / 2 + self.grasp_offset])
+            j.grasp_pos[:2] += self.grasp_shift * jaw_direction(tr.pos, tr.quat, self.pan_axis)   # cube between jaws
             j.goal_id = self._goal("pose", ToolTarget((j.grasp_pos + [0, 0, self.approach]).tolist(), -math.pi / 2,
                                                       j.roll), self.grasp_open)
         elif step == "descend":
@@ -618,7 +634,7 @@ class TaskManager(Node):
         fresh = obj is not None and time.time() - obj.stamp < 0.3   # the tracker keeps sending unseen tags
         lifted = tool.pos[2] > 0.06
         d = float(np.linalg.norm(tr.pos - np.asarray(tool.pos)))
-        if fresh and lifted and d > self.lost_distance:
+        if self.lost_distance and fresh and lifted and d > self.lost_distance:   # lost_distance 0: gripper only
             since = tr.far_since or time.time()
             tr.far_since = since
             if time.time() - since > 0.5:
