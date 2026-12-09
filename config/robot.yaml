@@ -20,6 +20,9 @@ max_payload: 0.20
 max_grasp_width: 0.06
 reach: [0.10, 0.32]
 home_qpos: [0.0, -1.49, 0.0, 0.0, 0.0, 0.0]
+# Real arm only: home turned 90 deg on the shoulder pan, so the folded arm is beside the base and not in the overhead
+# camera's view of the work area (it stands behind the base, the camera looks over it). The sim keeps home_qpos.
+real_home_qpos: [1.57, -1.49, 0.0, 0.0, 0.0, 0.0]
 
 sim:
   world:

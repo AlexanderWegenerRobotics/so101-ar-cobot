@@ -75,7 +75,10 @@ class ArmController(Node):
         self.planner = Planner(SO101Kinematics(self.cfg.get("sim", {}).get("joint_map", {})), PlannerConfig(
             safe_z=p.get("safe_z", 0.08), min_z=p.get("min_z", 0.0),
             pitch_tolerance=math.radians(p.get("pitch_tolerance_deg", 25))))
-        self.home_q = np.array(self.cfg["home_qpos"][:5], float)
+        # real arm: its own home (robot.yaml real_home_qpos), the folded arm swung to the side so it does not stand
+        # between the overhead camera and the work area
+        home = self.cfg.get("real_home_qpos", self.cfg["home_qpos"]) if backend == "real" else self.cfg["home_qpos"]
+        self.home_q = np.array(home[:5], float)
         self.safety_timeout = p.get("safety_timeout", 0.2)
         self.stream_timeout = p.get("stream_timeout", 0.2)
         self.require_safety = p.get("require_safety", True)
