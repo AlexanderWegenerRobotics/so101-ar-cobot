@@ -78,7 +78,11 @@ namespace Cobot
 
             if (!trackerReady)
             {
-                StartTracker();
+                if (Time.unscaledTime >= nextStartTry)
+                {
+                    nextStartTry = Time.unscaledTime + 0.25f;
+                    StartTracker();
+                }
             }
             else if (!Locked)
             {
@@ -134,17 +138,26 @@ namespace Cobot
         }
 
         bool starting;
+        int supportChecks;
+        float nextStartTry;
 
         async void StartTracker()
         {
             if (starting || !HasPermission())
                 return;
-            starting = true;
             if (!OVRAnchor.TrackerConfiguration.QRCodeTrackingSupported)
             {
-                status = "QR tracking not supported here, place with A";
+                // the runtime can answer false until the session is fully up, so ask again for a while
+                if (supportChecks++ < 60)
+                {
+                    status = "QR: waiting for QR tracking support";
+                    return;
+                }
+                starting = true;
+                status = "QR tracking not supported (experimental features on? headset OS updated?), place with A";
                 return;
             }
+            starting = true;
             tracker = new OVRAnchor.Tracker();
             var result = await tracker.ConfigureAsync(new OVRAnchor.TrackerConfiguration { QRCodeTrackingEnabled = true });
             if (!result.Success || !tracker.Configuration.QRCodeTrackingEnabled)

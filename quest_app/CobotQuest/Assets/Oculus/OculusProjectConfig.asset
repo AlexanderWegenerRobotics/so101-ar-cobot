@@ -39,7 +39,7 @@ MonoBehaviour:
   useOpenXRPromptDeclined: 0
   focusAware: 1
   requiresSystemKeyboard: 0
-  experimentalFeaturesEnabled: 0
+  experimentalFeaturesEnabled: 1
   insightPassthroughEnabled: 0
   _insightPassthroughSupport: 1
   isPassthroughCameraAccessEnabled: 0
