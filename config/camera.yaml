@@ -20,13 +20,13 @@ realsense:
 # The same RealSense opened as a plain webcam (make_camera("realsense_uvc"), camera: realsense_uvc in launch.yaml) for
 # when librealsense does not run (pyrealsense2 crashes on this Mac). index_or_path from lerobot-find-cameras opencv.
 # NOT the camera's factory calibration (that needs librealsense): pinhole from the D455 color field of view (90 x 65
-# deg) at 1280x800, cut to 720 rows, no distortion. Good enough near the table plane, the plate QR codes fix the camera pose.
+# deg) at 1280x800, no distortion. Good enough near the table plane, the plate QR codes fix the camera pose.
 realsense_uvc:
-  index_or_path: 1
+  index_or_path: 2   # the order changes with what is plugged in: the RealSense is the one at 1280x800
   fps: 30
   width: 1280
-  height: 720     # 800 was refused when opened from the launcher; 720 is the 800 image cut at top and bottom
-  intrinsics: {width: 1280, height: 720, fx: 640.0, fy: 628.0, cx: 640.0, cy: 360.0, coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]}
+  height: 800
+  intrinsics: {width: 1280, height: 800, fx: 640.0, fy: 628.0, cx: 640.0, cy: 400.0, coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]}
 
 # Plain USB webcam instead of the RealSense: make_camera("opencv"), in launch.yaml `camera: opencv` on the object
 # publisher. index_or_path from `lerobot-find-cameras opencv`.
