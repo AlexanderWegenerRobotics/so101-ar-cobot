@@ -102,13 +102,34 @@ def sim_check():
         print(f"tag {tag_id:3d}  position error {error['pos'] * 1000:5.2f} mm  yaw error {np.degrees(error['yaw']):7.2f} deg")
     print(f"{len(detected)} of {len(truth)} objects detected")
 
+def live_check(backend):
+    from perception import load_perception_config, make_apriltag_tracker
+
+    tracker = make_apriltag_tracker(load_perception_config(), backend)
+    print(f"camera at {np.round(tracker.camera_pose().pos, 3).tolist()} m in the base frame, Ctrl+C to stop")
+    try:
+        while True:
+            start = time.time()
+            seen = [obj for _, obj in sorted(tracker.get_objects().items()) if obj.stamp >= start]
+            print(f"--- {time.strftime('%H:%M:%S')}  {len(seen)} tags")
+            for obj in seen:
+                print(f"tag {obj.tag_id:3d} {obj.name:10s} at x {obj.pose.pos[0]:.3f}  y {obj.pose.pos[1]:.3f}")
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        tracker.close()
+
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--sim", action="store_true")
+    parser.add_argument("--camera", help="live check with this camera from config/camera.yaml, e.g. overhead")
     args = parser.parse_args()
     if args.sim:
         sim_check()
+    elif args.camera:
+        live_check(args.camera)
 
 
 if __name__ == "__main__":

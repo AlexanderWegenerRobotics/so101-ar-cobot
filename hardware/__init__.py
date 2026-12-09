@@ -43,6 +43,9 @@ def make_robot(backend=None, cfg=None, world=None):
         disable_torque_on_disconnect=cfg.get("disable_torque_on_disconnect", True),
         max_relative_target=cfg.get("max_relative_target"),
         use_degrees=cfg.get("use_degrees", True),
+        position_p_coefficient=cfg.get("position_p_coefficient", 16),
+        position_i_coefficient=cfg.get("position_i_coefficient", 0),
+        position_d_coefficient=cfg.get("position_d_coefficient", 32),
     )
     if backend == "real":
         from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
@@ -50,7 +53,10 @@ def make_robot(backend=None, cfg=None, world=None):
     if backend == "sim":
         from hardware.sim_so101 import SimSO101Follower, SimSO101FollowerConfig
         world = world or get_sim_world(cfg)
-        config = SimSO101FollowerConfig(joint_map=cfg.get("sim", {}).get("joint_map", {}), **common)
+        # The sim always derives its calibration from the model. The real arm's file in config/calibration has the
+        # real servo ranges: with it the sim reads joint angles a few degrees off and the sim gripper misses grasps.
+        sim_common = {**common, "calibration_dir": None}
+        config = SimSO101FollowerConfig(joint_map=cfg.get("sim", {}).get("joint_map", {}), **sim_common)
         return SimSO101Follower(config, world)
     raise ValueError(f"unknown backend {backend!r}, use 'sim' or 'real'")
 
@@ -69,15 +75,25 @@ def make_camera(backend=None, cfg=None, world=None):
     if backend == "real":
         from lerobot.cameras.realsense import RealSenseCamera, RealSenseCameraConfig
         return RealSenseCamera(RealSenseCameraConfig(**common))
+    if backend in ("opencv", "overhead"):
+        from lerobot.cameras.opencv import OpenCVCamera, OpenCVCameraConfig
+        webcam = cfg[backend]
+        camera = OpenCVCamera(OpenCVCameraConfig(
+            index_or_path=webcam["index_or_path"], fps=webcam["fps"], width=webcam["width"], height=webcam["height"],
+            color_mode=cfg.get("color_mode", "rgb"), rotation=cfg.get("rotation", 0), warmup_s=cfg.get("warmup_s", 1)))
+        camera.config_block = backend
+        return camera
     if backend == "sim":
         from hardware.sim_realsense import SimRealSenseCamera, SimRealSenseCameraConfig
         return SimRealSenseCamera(SimRealSenseCameraConfig(**common), world or get_sim_world())
-    raise ValueError(f"unknown backend {backend!r}, use 'sim' or 'real'")
+    raise ValueError(f"unknown backend {backend!r}, use 'sim', 'real', 'opencv' or 'overhead'")
 
 
 def camera_intrinsics(camera, depth=False):
     if hasattr(camera, "intrinsics"):
         return camera.intrinsics(depth)
+    if not hasattr(camera, "rs_profile"):
+        return load_camera_config()[getattr(camera, "config_block", "opencv")]["intrinsics"]
     import pyrealsense2 as rs
     stream = rs.stream.depth if depth else rs.stream.color
     i = camera.rs_profile.get_stream(stream).as_video_stream_profile().get_intrinsics()

@@ -47,7 +47,7 @@ defaults:
   other_hand: null        # second hand, streamed like the first: {side, yaw_deg, motion, tracking} (same keys as above)
 
   arm:                    # sim.handover.arm:SimArmController params (controls.node.ArmController + stopping model)
-    command_latency: null # s, null: ssm.command_latency (placeholder until measured)
+    command_latency: 0.07 # s, measured per command (worst 0.071); the supervisor keeps 0.16 with the rare bus stall
     stopping_time: null   # s, null: ssm.stopping_time
     resume_time: null     # s, null: same as stopping_time
     gripper_speed: 300
@@ -70,32 +70,32 @@ scenarios:
     end: sorting_done
     hand_collide: cubes
     hand: {motion: {kind: agent, rest: [0.70, 0.12, 0.12], deviate: 0.2}}
-    task: {node: task.node:TaskManager, params: {autostart: true, alpha: 0.5, speed: 0.25}}
+    task: {node: task.node:TaskManager, params: {autostart: true, alpha: 0.5, speed: 0.15}}
 
   static_handover:
     duration: 45.0
     end: handover_done
-    hand: {motion: {kind: handover_reach, rest: [0.82, 0.10, 0.15], trigger: monitored_stop, reaction_time: 0.3,
+    hand: {motion: {kind: handover_reach, rest: [1.0, 0.10, 0.15], trigger: monitored_stop, reaction_time: 0.3,
                     peak_speed: 0.8, reach_offset: [0.02, 0.0, -0.01]}}
-    task: {node: task.node:TaskManager, params: {scenario: handover, autostart: true}}
+    task: {node: task.node:TaskManager, params: {scenario: handover, autostart: true, speed: 0.15}}
     commands:
       - {t: 1.0, kind: select_object, tag_id: auto}
 
-  catch_up:                # the robot sorts on its own (alpha 1), the hand moves in parallel with the tool, 0.36 m
-    duration: 30.0          # outward (inside the fixed S: the legacy supervisor stops the arm the whole run)
-    hand: {motion: {kind: follow_arm, offset: [0.36, 0.0, 0.02], lag: 0.0}}
-    task: {node: task.node:TaskManager, params: {autostart: true, alpha: 1.0, speed: 0.25}}
+  catch_up:                # the robot sorts on its own (alpha 1), the hand moves in parallel with the tool, 0.65 m
+    duration: 30.0          # outward (outside S_p, about 0.41 m with the Dec 8 numbers; at 0.36 m the arm stopped the whole run)
+    hand: {motion: {kind: follow_arm, offset: [0.65, 0.0, 0.02], lag: 0.0}}
+    task: {node: task.node:TaskManager, params: {autostart: true, alpha: 1.0, speed: 0.15}}
 
   sudden_approach:
     duration: 25.0
-    hand: {motion: {kind: sudden_approach, rest: [0.70, 0.0, 0.15], times: [6.0, 14.0], peak_speed: 1.6,
+    hand: {motion: {kind: sudden_approach, rest: [0.90, 0.0, 0.15], times: [6.0, 14.0], peak_speed: 1.6,
                     stop_short: 0.05, hold: 0.8}}
-    task: {node: task.node:TaskManager, params: {autostart: true, alpha: 1.0, speed: 0.25}}
+    task: {node: task.node:TaskManager, params: {autostart: true, alpha: 1.0, speed: 0.15}}
 
   tracking_loss:
     duration: 45.0
     end: handover_done
-    hand: {motion: {kind: handover_reach, rest: [0.82, 0.10, 0.15], trigger: monitored_stop, reaction_time: 0.3,
+    hand: {motion: {kind: handover_reach, rest: [1.0, 0.10, 0.15], trigger: monitored_stop, reaction_time: 0.3,
                     peak_speed: 0.8, reach_offset: [0.02, 0.0, -0.01]}}
     tracking:
       lost:
@@ -104,7 +104,7 @@ scenarios:
           - {after: reach_start, delay: 0.15, duration: 0.4}   # hand lost while reaching in
           - {after: fingers_in, delay: 0.15, duration: 0.3}    # lost during the release dwell: dwell restarts
           - {after: released, delay: 0.2, duration: 0.3}       # lost next to the arm at the start of the retreat
-    task: {node: task.node:TaskManager, params: {scenario: handover, autostart: true}}
+    task: {node: task.node:TaskManager, params: {scenario: handover, autostart: true, speed: 0.15}}
     commands:
       - {t: 1.0, kind: select_object, tag_id: auto}
 
@@ -115,7 +115,7 @@ scenarios:
   unused_hand_dropout:
     duration: 45.0
     end: handover_done
-    hand: {motion: {kind: handover_reach, rest: [0.82, 0.10, 0.15], trigger: monitored_stop, reaction_time: 0.3,
+    hand: {motion: {kind: handover_reach, rest: [1.0, 0.10, 0.15], trigger: monitored_stop, reaction_time: 0.3,
                     peak_speed: 0.8, reach_offset: [0.02, 0.0, -0.01]}}
     other_hand:
       side: left
@@ -123,7 +123,7 @@ scenarios:
       tracking:
         lost:
           random: {rate: 0.8, duration: [0.03, 0.07]}
-    task: {node: task.node:TaskManager, params: {scenario: handover, autostart: true}}
+    task: {node: task.node:TaskManager, params: {scenario: handover, autostart: true, speed: 0.15}}
     commands:
       - {t: 1.0, kind: select_object, tag_id: auto}
 
@@ -132,7 +132,7 @@ scenarios:
   unused_hand_active_right:
     duration: 45.0
     end: handover_done
-    hand: {motion: {kind: handover_reach, rest: [0.82, 0.10, 0.15], trigger: monitored_stop, reaction_time: 0.3,
+    hand: {motion: {kind: handover_reach, rest: [1.0, 0.10, 0.15], trigger: monitored_stop, reaction_time: 0.3,
                     peak_speed: 0.8, reach_offset: [0.02, 0.0, -0.01]}}
     other_hand:
       side: left
@@ -141,6 +141,6 @@ scenarios:
         lost:
           random: {rate: 0.3, duration: [0.5, 2.0]}
     supervisor: {node: supervisor.node:SafetySupervisor, params: {ssm: {active_hand: right}}}
-    task: {node: task.node:TaskManager, params: {scenario: handover, autostart: true}}
+    task: {node: task.node:TaskManager, params: {scenario: handover, autostart: true, speed: 0.15}}
     commands:
       - {t: 1.0, kind: select_object, tag_id: auto}
