@@ -67,6 +67,10 @@ class ArmController(Node):
         self.cfg = load_robot_config()
         self.robot = make_robot(p.get("backend"), cfg=self.cfg)
         self.robot.connect()
+        # real arm only: degrees added between the model's joint convention and this arm's calibration
+        # (robot.yaml real_joint_offsets), wrapped to [-180, 180) for the full turn wrist roll
+        backend = p.get("backend") or self.cfg.get("backend")
+        self.real_offsets = self.cfg.get("real_joint_offsets", {}) if backend == "real" else {}
         self.kin = SO101Kinematics(self.cfg.get("sim", {}).get("joint_map", {}))
         self.planner = Planner(SO101Kinematics(self.cfg.get("sim", {}).get("joint_map", {})), PlannerConfig(
             safe_z=p.get("safe_z", 0.08), min_z=p.get("min_z", 0.0),
@@ -110,12 +114,21 @@ class ArmController(Node):
 
     # ----- io
 
+    @staticmethod
+    def _wrap(deg):
+        return (deg + 180.0) % 360.0 - 180.0
+
     def _read(self):
         obs = self.robot.get_observation()
-        return {k.removesuffix(".pos"): v for k, v in obs.items() if k.endswith(".pos")}
+        joints = {k.removesuffix(".pos"): v for k, v in obs.items() if k.endswith(".pos")}
+        for j, off in self.real_offsets.items():
+            joints[j] = self._wrap(joints[j] - off)
+        return joints
 
     def _send(self):
         action = {f"{k}.pos": v for k, v in self.kin.q_to_robot(self.q_cmd).items()}
+        for j, off in self.real_offsets.items():
+            action[f"{j}.pos"] = self._wrap(action[f"{j}.pos"] + off)
         action[f"{GRIPPER}.pos"] = float(self.grip_cmd)
         self.robot.send_action(action)
 

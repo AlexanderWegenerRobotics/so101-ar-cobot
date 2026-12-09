@@ -11,6 +11,11 @@ position_p_coefficient: 32   # servo position gain, LeRobot default 16. Higher: 
 position_i_coefficient: 0
 position_d_coefficient: 32
 
+# Real arm only (controls/node.py): degrees between the model's joint zero and this arm's calibration. The wrist roll
+# of the arm calibrated Dec 8 is half a turn off: without this the fixed jaw, not the middle of the jaws, lands on the
+# grasp point. Set it to {} to go back.
+real_joint_offsets: {wrist_roll: 180.0}
+
 max_payload: 0.20
 max_grasp_width: 0.06
 reach: [0.10, 0.32]
