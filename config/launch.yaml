@@ -98,7 +98,8 @@ profiles:
       - node: hardware.workspace:WorkspacePublisher
       - node: estimation.node:HandStateEstimator
       - node: task.node:TaskManager
-        params: {autostart: false, alpha: 0.5, speed: 0.15}   # waits for Go on the wrist menu
+        params: {autostart: false, alpha: 0.5, speed: 0.15, nominal_bins: true}   # waits for Go (wrist menu or
+                                                                                  # python -m tools.task_cmd start)
       - node: interfaces.quest_bridge:QuestBridge
 
   real_quest_wrist:   # real_quest with the webcam on the gripper instead of the RealSense: cubes are only updated
@@ -113,7 +114,7 @@ profiles:
       - node: hardware.workspace:WorkspacePublisher
       - node: estimation.node:HandStateEstimator
       - node: task.node:TaskManager
-        params: {autostart: false, alpha: 0.5, speed: 0.15}
+        params: {autostart: false, alpha: 0.5, speed: 0.15, nominal_bins: true}
       - node: interfaces.quest_bridge:QuestBridge
 
   real_quest_nocubes:   # arm, supervisor and Quest hands only, no camera and no task: drive the arm with

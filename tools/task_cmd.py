@@ -27,7 +27,8 @@ def main():
         msg = OperatorCommand("set_scenario", mode=c) if c in SCENARIOS else OperatorCommand(c)
         pub.publish(Topic.OPERATOR_COMMAND, msg)
         print(f"sent {msg.kind}{' ' + c if c in SCENARIOS else ''}")
-        time.sleep(0.5)
+        # a scenario switch sends the arm home and resets the trial, which ignores Go until it is done
+        time.sleep(8.0 if c in SCENARIOS and c != args.commands[-1] else 0.5)
     pub.close()
 
 

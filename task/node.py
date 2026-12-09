@@ -28,8 +28,10 @@ unless the robot can't do it, e.g. after max_failures), cancel (clear all operat
 set_alpha (value), replan.
 See task/README.md.
 """
+import json
 import math
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -148,6 +150,12 @@ class TaskManager(Node):
         self.bins = bins
         self.tracks = {t: CubeTrack(c, target_bin(c, bins)) for t, c in cubes.items()}
         self.bin_pos = {}
+        if p.get("nominal_bins", False):
+            # real table without bins (or bin tags out of view): the task needs bin positions to plan at all, so
+            # take them from the scene manifest; a bin tag the camera does see still overrides its entry
+            from task.objects import DEFAULT_MANIFEST
+            for b in json.loads(Path(DEFAULT_MANIFEST).read_text())["bins"]:
+                self.bin_pos[b["tag_id"]] = np.asarray(b["pos"], float)
         self.objects = {}
         self.arm_state = None
         self.hand = {}
