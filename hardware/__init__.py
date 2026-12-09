@@ -75,16 +75,18 @@ def make_camera(backend=None, cfg=None, world=None):
     if backend == "real":
         from lerobot.cameras.realsense import RealSenseCamera, RealSenseCameraConfig
         return RealSenseCamera(RealSenseCameraConfig(**common))
-    if backend == "opencv":
+    if backend in ("opencv", "overhead"):
         from lerobot.cameras.opencv import OpenCVCamera, OpenCVCameraConfig
-        webcam = cfg["opencv"]
-        return OpenCVCamera(OpenCVCameraConfig(
+        webcam = cfg[backend]
+        camera = OpenCVCamera(OpenCVCameraConfig(
             index_or_path=webcam["index_or_path"], fps=webcam["fps"], width=webcam["width"], height=webcam["height"],
             color_mode=cfg.get("color_mode", "rgb"), rotation=cfg.get("rotation", 0), warmup_s=cfg.get("warmup_s", 1)))
+        camera.config_block = backend
+        return camera
     if backend == "sim":
         from hardware.sim_realsense import SimRealSenseCamera, SimRealSenseCameraConfig
         return SimRealSenseCamera(SimRealSenseCameraConfig(**common), world or get_sim_world())
-    raise ValueError(f"unknown backend {backend!r}, use 'sim', 'real' or 'opencv'")
+    raise ValueError(f"unknown backend {backend!r}, use 'sim', 'real', 'opencv' or 'overhead'")
 
 
 def camera_intrinsics(camera, depth=False):
