@@ -51,13 +51,14 @@ def main():
     ap.add_argument("--camera", default="real", help="real (RealSense), realsense_uvc (RealSense as a webcam) or opencv")
     ap.add_argument("--seconds", type=float, default=10.0)
     ap.add_argument("--live", action="store_true", help="live view to place the camera before the check")
+    ap.add_argument("--manifest", help="object list from the repo root, e.g. config/real_objects.json (default: sim)")
     args = ap.parse_args()
 
     camera = make_camera(args.camera)
     camera.connect()
     try:
         markers = load_markers()
-        manifest = json.loads((ROOT / load_perception_config()["manifest"]).read_text())
+        manifest = json.loads((ROOT / (args.manifest or load_perception_config()["manifest"])).read_text())
         camera_cfg = load_camera_config().get(args.camera, {})
         small_tags = camera_cfg.get("small_tags", False)
         if args.live:

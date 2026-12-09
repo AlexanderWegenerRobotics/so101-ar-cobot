@@ -33,7 +33,7 @@ from interfaces.bus import Publisher, Subscriber
 from interfaces.messages import ArmGoal, Topic, ToolTarget
 from interfaces.transforms import quat_to_matrix
 from task.node import jaw_direction
-from task.objects import load_objects, target_bin
+from task.objects import DEFAULT_MANIFEST, ROOT, load_objects, target_bin
 
 LOOK_JOINTS = {"shoulder_lift": -55.0, "elbow_flex": 25.0, "wrist_flex": 90.0, "wrist_roll": -90.0}
 LOOK_TIME = 1.5
@@ -194,7 +194,7 @@ def attempt(arm, cube, a, bin_id):
     # grasp height from the cube's size (it rests on the table), not the camera's height estimate, which is a few
     # centimeters off for small tags far away (as in the task node)
     grasp = np.array([p[0], p[1], cube.size / 2 + a.grasp_offset])
-    grasp[:2] += a.grasp_shift * jaw_direction(p, obj.pose.quat, PAN_AXIS)   # cube between the jaws
+    grasp[:2] += a.grasp_shift * jaw_direction(p, roll, PAN_AXIS)   # cube between the jaws
     above = grasp + [0, 0, a.approach]
     print(f"  cube at {np.round(p, 3).tolist()}, roll {math.degrees(roll):.0f} deg")
     hold = holding_monitor(arm, cube.tag_id, a.lost_distance)
@@ -261,6 +261,7 @@ def main():
     ap.add_argument("--approach", type=float, default=0.06)
     ap.add_argument("--drop-height", type=float, default=0.10, help="tool z above the bin floor")
     ap.add_argument("--attempts", type=int, default=3)
+    ap.add_argument("--manifest", help="object list from the repo root, e.g. config/real_objects.json (default: sim)")
     ap.add_argument("--lost-distance", type=float, default=LOST_DISTANCE,
                     help="carrying: stop if the camera sees the cube this far (m) from the gripper; 0: gripper only")
     a = ap.parse_args()
@@ -298,7 +299,7 @@ def main():
         if not seen:
             print("no tags in view")
         return
-    cubes, bins = load_objects()
+    cubes, bins = load_objects(ROOT / a.manifest if a.manifest else DEFAULT_MANIFEST)
     tags = a.tag or sorted(cubes)
     done = 0
     for tag in tags:
