@@ -84,6 +84,7 @@ class CubeTrack:
         self.last_move = 0.0
         self.handed = False
         self.last_seen = None
+        self.far_since = None
         self.outcome = None
         self.exit = None
 
@@ -598,10 +599,23 @@ class TaskManager(Node):
         g = self._gripper()
         if g is not None and g < self.gripper_empty:
             return f"gripper closed to {g:.0f}"
-        if self.arm_state is not None and self.arm_state.tool is not None and tr.pos is not None:
-            d = float(np.linalg.norm(tr.pos - np.asarray(self.arm_state.tool.pos)))
-            if d > self.lost_distance:
+        tool = self.arm_state.tool if self.arm_state is not None else None
+        if tool is None or tr.pos is None:
+            return None
+        # The camera check only counts with a fresh sighting while the gripper is clearly lifted: right after the
+        # grasp the tag is covered by the jaws (its last position stays on the table) or still read as lying on the
+        # table, and the cube would look centimeters away from a gripper that holds it. It must also persist.
+        obj = self.objects.get(tr.cube.tag_id)
+        fresh = obj is not None and time.time() - obj.stamp < 0.3   # the tracker keeps sending unseen tags
+        lifted = tool.pos[2] > 0.06
+        d = float(np.linalg.norm(tr.pos - np.asarray(tool.pos)))
+        if fresh and lifted and d > self.lost_distance:
+            since = tr.far_since or time.time()
+            tr.far_since = since
+            if time.time() - since > 0.5:
                 return f"cube {d * 100:.0f} cm from the gripper"
+        else:
+            tr.far_since = None
         return None
 
     def _gripper(self):
