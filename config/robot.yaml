@@ -12,14 +12,17 @@ position_i_coefficient: 0
 position_d_coefficient: 32
 
 # Real arm only (controls/node.py): degrees between the model's joint zero and this arm's calibration. The wrist roll
-# of the arm calibrated Dec 8 is half a turn off: without this the fixed jaw, not the middle of the jaws, lands on the
-# grasp point. Set it to {} to go back.
-real_joint_offsets: {wrist_roll: 180.0}
+# was half a turn off (Dec 8); that is now fixed in the calibration file (wrist_roll homing_offset moved by 2048), so
+# the servo's wrap point sits at +-180 deg instead of at roll 0, where home and every carry command it.
+real_joint_offsets: {}
 
 max_payload: 0.20
 max_grasp_width: 0.06
 reach: [0.10, 0.32]
 home_qpos: [0.0, -1.49, 0.0, 0.0, 0.0, 0.0]
+# Real arm only: home turned 90 deg on the shoulder pan, so the folded arm is beside the base and not in the overhead
+# camera's view of the work area (it stands behind the base, the camera looks over it). The sim keeps home_qpos.
+real_home_qpos: [1.57, -1.49, 0.0, 0.0, 0.0, 0.0]
 
 sim:
   world:

@@ -43,7 +43,7 @@ from task.allocator import HUMAN, ROBOT, Agent, Allocator, AllocatorConfig, Job
 from task.handover import HOLD_REASONS, HandoverMachine, Phase, handover_point, predict_hand, tool_target
 from task.metrics import RunMetrics
 from task.trials import TrialLog
-from task.objects import load_objects, target_bin
+from task.objects import DEFAULT_MANIFEST, ROOT, load_objects, target_bin
 from task.stacking import ExitWatch, Pyramid, best_order, pyramid_slots, ready_point, retreat_end
 
 GRIPPER_OPEN = 60.0
@@ -64,6 +64,13 @@ def cube_grasp(pos, quat, pan_axis):
     side = R[:, (up + 1) % 3]
     r = math.atan2(pos[1] - pan_axis[1], pos[0] - pan_axis[0]) - math.atan2(side[1], side[0])
     return (r + math.pi / 4) % (math.pi / 2) - math.pi / 4, tilt
+
+
+def jaw_direction(pos, roll, pan_axis):
+    """Unit vector (x, y) the moving jaw opens toward at grasp roll `roll` (from cube_grasp): sideways to the arm at
+    roll 0, turned by the roll. Taken from the commanded roll, so it is the same cube face the jaws line up with."""
+    angle = math.atan2(pos[1] - pan_axis[1], pos[0] - pan_axis[0]) + math.pi / 2 - roll
+    return np.array([math.cos(angle), math.sin(angle)])
 
 
 class CubeTrack:
@@ -90,7 +97,7 @@ class CubeTrack:
 
 
 class RobotJob:
-    STEPS = ["approach", "descend", "close", "check_grasp", "carry", "release", "check_place"]
+    STEPS = ["approach", "descend", "close", "check_grasp", "carry", "release", "leave", "check_place"]
 
     def __init__(self, tag, start_time, estimate):
         self.tag = tag
@@ -103,6 +110,7 @@ class RobotJob:
         self.roll = 0.0
         self.grasp_pos = None
         self.drop_pos = None
+        self.released = None   # when the gripper started opening over the bin
         self.goal_reason = ""
         self.handed = False
         self.asked_hand = False
@@ -130,6 +138,9 @@ class TaskManager(Node):
         self.pan_axis = self.kin.pan_axis[:2].copy()
         self.speed = p.get("speed", 0.25)
         self.approach = p.get("approach", 0.06)
+        self.grasp_shift = p.get("grasp_shift", 0.0)   # m, grasp point toward the opening jaw (negative: fixed jaw)
+        self.grasp_offset = p.get("grasp_offset", 0.0)   # m, tool z relative to the cube center (negative = lower)
+        self.grasp_open = p.get("grasp_open", GRIPPER_OPEN)   # gripper opening (0 closed, 100 open) on the way down
         self.allocator = Allocator(AllocatorConfig(alpha=p.get("alpha", 0.5),
                                                    w_interference=p.get("w_interference", 1.0),
                                                    robot_speed=self.speed,
@@ -138,24 +149,33 @@ class TaskManager(Node):
                                                    robot_pan_axis=tuple(self.pan_axis)))
         self.drop_z = p.get("drop_z", 0.09)
         self.slot = p.get("bin_slot", 0.025)
+        self.bin_half_size = p.get("bin_half_size", 0.055)   # m, a cube this close to the bin tag in x and y is in it
         self.max_failures = p.get("max_failures", 3)
         self.max_tilt = p.get("max_tilt_deg", 15.0)
         self.gripper_empty = p.get("gripper_empty", 6.0)
         self.lost_distance = p.get("lost_distance", 0.05)
         self.moved_threshold = p.get("moved_threshold", 0.02)
         self.settle_time = p.get("settle_time", 0.3)
+        self.place_timeout = p.get("place_timeout", 3.0)   # s, wait this long for a sighting after the release
+        # real overhead camera: after the release the arm goes home before the bin check, it hides the bin from above
+        self.leave_after_release = p.get("leave_after_release", False)
+        # real arm: home before the first cube, as a joint move (it may start limp, folded on the table, where the
+        # straight lift that starts every pose goal is out of reach); later jobs wait while it is on its way home
+        self.home_first = p.get("home_first", False)
+        self.went_home = False
         self.human_rest = np.array(p.get("human_rest", [0.55, 0.0, 0.12]))
         self.mode = "auto" if p.get("autostart", False) else "paused"
         self.min_reach, self.max_reach = self._grasp_ring()
-        cubes, bins = load_objects()
+        # manifest: object list (path from the repo root), e.g. config/real_objects.json; default the sim's
+        manifest = ROOT / p["manifest"] if "manifest" in p else DEFAULT_MANIFEST
+        cubes, bins = load_objects(manifest) if "manifest" in p else load_objects()
         self.bins = bins
         self.tracks = {t: CubeTrack(c, target_bin(c, bins)) for t, c in cubes.items()}
         self.bin_pos = {}
         if p.get("nominal_bins", False):
             # real table without bins (or bin tags out of view): the task needs bin positions to plan at all, so
             # take them from the scene manifest; a bin tag the camera does see still overrides its entry
-            from task.objects import DEFAULT_MANIFEST
-            for b in json.loads(Path(DEFAULT_MANIFEST).read_text())["bins"]:
+            for b in json.loads(Path(manifest).read_text())["bins"]:
                 self.bin_pos[b["tag_id"]] = np.asarray(b["pos"], float)
         self.objects = {}
         self.arm_state = None
@@ -278,7 +298,7 @@ class TaskManager(Node):
         for o in msg.objects:
             self.objects[o.tag_id] = o
             if o.tag_id in self.tracks:
-                self.tracks[o.tag_id].last_seen = now
+                self.tracks[o.tag_id].last_seen = o.stamp
             if o.tag_id in self.bins:
                 self.bin_pos[o.tag_id] = np.asarray(o.pose.pos, float)
         for tag, tr in self.tracks.items():
@@ -286,9 +306,12 @@ class TaskManager(Node):
             if o is None or tr.handed:
                 continue
             new_pos = np.asarray(o.pose.pos, float)
-            if tr.pos is None or np.linalg.norm(new_pos - tr.pos) > 0.002:
+            first_sighting = tr.pos is None
+            if first_sighting or np.linalg.norm(new_pos - tr.pos) > 0.002:
                 tr.last_move = time.time()
             tr.pos, tr.quat = new_pos, o.pose.quat
+            if first_sighting:
+                self._event(f"tag {tag} seen")   # a plan made before the camera saw it must include it
             robot_has_it = self.job is not None and self.job.tag == tag and self.job.holding
             now = time.time()
             raw = self._in_bin(tag, tr.bin.tag_id) and tr.pos[2] < 0.06 and not robot_has_it
@@ -328,13 +351,17 @@ class TaskManager(Node):
             if tr.planned_pos is not None and tr.status == "pending" and not robot_has_it \
                     and np.linalg.norm(tr.pos[:2] - tr.planned_pos[:2]) > self.moved_threshold:
                 tr.planned_pos = tr.pos.copy()
-                self._event(f"tag {tag} moved")
+                if tr.failures >= self.max_failures:
+                    tr.failures = 0   # the robot gave up on it where it was: a cube in a new place is a new try
+                    self._event(f"tag {tag} moved, the robot tries it again")
+                else:
+                    self._event(f"tag {tag} moved")
 
     def _in_bin(self, tag, bin_tag):
         o, b = self.objects.get(tag), self.bin_pos.get(bin_tag)
         if o is None or b is None:
             return False
-        return np.max(np.abs(np.asarray(o.pose.pos[:2]) - b[:2])) < 0.055
+        return np.max(np.abs(np.asarray(o.pose.pos[:2]) - b[:2])) < self.bin_half_size
 
     def _event(self, why):
         self.log.info(why)
@@ -394,6 +421,11 @@ class TaskManager(Node):
             jobs.append(Job(tag, tuple(tr.pos), tuple(b), robot_ok=ok, robot_reason=reason,
                             lock=None if tr.lock == ROBOT and not ok else tr.lock, robot_first=tr.robot_first))
             tr.planned_pos = tr.pos.copy()
+        for tag, (ok, reason) in reasons.items():
+            if not ok and getattr(self, "reasons", {}).get(tag, (True, ""))[1] != reason:
+                pos = self.tracks[tag].pos
+                at = f" at {np.round(pos, 3).tolist()}" if pos is not None else ""
+                self.log.info(f"tag {tag}: not for the robot ({reason}){at}")
         self.reasons = reasons
         if self.handover_flow:
             self.plan = None
@@ -405,6 +437,12 @@ class TaskManager(Node):
         human = self._human_agent()
         if not jobs and robot.busy_tag is None and human.busy_tag is None:
             self.plan = None
+            unseen = sorted(t for t, tr in self.tracks.items() if tr.pos is None)
+            if unseen:
+                # a cube on the list the camera has not seen yet (starting up, or hidden by the arm) is not sorted
+                if self.mode == "auto" and self.message != f"waiting to see tags {unseen}":
+                    self._say(f"waiting to see tags {unseen}")
+                return
             if self.mode == "auto" and self.message != "all cubes sorted":
                 self._say("all cubes sorted")
                 self._finish_trial(True)
@@ -507,9 +545,15 @@ class TaskManager(Node):
         j.step, j.step_started, j.goal_status = step, time.time(), None
         if step == "approach":
             j.roll, _ = cube_grasp(tr.pos, tr.quat, self.pan_axis)
-            j.grasp_pos = tr.pos.copy()
+            # the robot only picks cubes lying on the table: their height is known, the camera's depth is not exact
+            j.grasp_pos = np.array([tr.pos[0], tr.pos[1], tr.cube.size / 2 + self.grasp_offset])
+            # cube between the jaws; after a failed try the next one shifts the other way (the same try misses again)
+            shift = self.grasp_shift if tr.failures % 2 == 0 else -self.grasp_shift
+            j.grasp_pos[:2] += shift * jaw_direction(tr.pos, j.roll, self.pan_axis)
+            self.log.info(f"tag {j.tag}: cube at {np.round(tr.pos, 3).tolist()}, grasp at "
+                          f"{np.round(j.grasp_pos, 3).tolist()}, roll {math.degrees(j.roll):.0f} deg")
             j.goal_id = self._goal("pose", ToolTarget((j.grasp_pos + [0, 0, self.approach]).tolist(), -math.pi / 2,
-                                                      j.roll), GRIPPER_OPEN)
+                                                      j.roll), self.grasp_open)
         elif step == "descend":
             j.goal_id = self._goal("pose", ToolTarget(j.grasp_pos.tolist(), -math.pi / 2, j.roll),
                                    speed=self.speed / 2)
@@ -521,7 +565,10 @@ class TaskManager(Node):
             j.drop_pos = self._drop_spot(tr.bin.tag_id)
             j.goal_id = self._goal("pose", ToolTarget(j.drop_pos.tolist(), -math.pi / 2, 0.0))
         elif step == "release":
+            j.released = time.time()   # the cube is over the bin from here on
             j.goal_id = self._goal("gripper", gripper=GRIPPER_OPEN)
+        elif step == "leave":
+            j.goal_id = self._goal("home", gripper=GRIPPER_OPEN, speed=self.speed)
         elif step == "check_place":
             j.goal_id = None
         elif step == "handover":
@@ -577,7 +624,12 @@ class TaskManager(Node):
         if j.step == "check_place":
             if time.time() - j.step_started < 0.5:
                 return
-            if self._in_bin(j.tag, tr.bin.tag_id):
+            o = self.objects.get(j.tag)
+            # a sighting since the release counts: the arm going home can hide the bin during the check itself
+            seen = o is not None and o.stamp >= (j.released or j.step_started)
+            if not seen and time.time() - j.step_started < self.place_timeout:
+                return
+            if seen and self._in_bin(j.tag, tr.bin.tag_id):
                 tr.status = "done"
                 if self.scenario == STACKING:
                     self._stack_outcome(j.tag, "dropped")
@@ -589,10 +641,13 @@ class TaskManager(Node):
                 self.job = None
                 self._event(f"robot placed tag {tr.cube.tag_id}")
             else:
-                self._fail_job("released but the cube is not in the bin")
+                self._fail_job("released but the cube is not in the bin" if seen
+                               else "cube not seen after the release")
             return
         if st == "succeeded":
             nxt = RobotJob.STEPS[RobotJob.STEPS.index(j.step) + 1]
+            if nxt == "leave" and not self.leave_after_release:
+                nxt = "check_place"
             self._begin_step(nxt)
 
     def _holding_problem(self, tr):
@@ -609,7 +664,7 @@ class TaskManager(Node):
         fresh = obj is not None and time.time() - obj.stamp < 0.3   # the tracker keeps sending unseen tags
         lifted = tool.pos[2] > 0.06
         d = float(np.linalg.norm(tr.pos - np.asarray(tool.pos)))
-        if fresh and lifted and d > self.lost_distance:
+        if self.lost_distance and fresh and lifted and d > self.lost_distance:   # lost_distance 0: gripper only
             since = tr.far_since or time.time()
             tr.far_since = since
             if time.time() - since > 0.5:
@@ -1316,9 +1371,13 @@ class TaskManager(Node):
         if self.mode == "auto" and self.scenario == STACKING:
             self._check_stack_done()
         if self.mode == "auto":
+            if self.home_first and not self.went_home:
+                self.went_home = True
+                self.home_goal = self._goal("home", gripper=GRIPPER_OPEN, speed=0.10)
+            homing = self.home_first and self.home_goal is not None
             if self.job is not None:
                 self._step_job()
-            elif time.time() >= getattr(self, "retry_after", 0.0):
+            elif not homing and time.time() >= getattr(self, "retry_after", 0.0):
                 self._start_next_job()
             if self.job is None:
                 self._go_home_when_idle()

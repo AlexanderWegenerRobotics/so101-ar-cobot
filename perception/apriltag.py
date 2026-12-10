@@ -9,14 +9,27 @@ CV_FROM_MJ_CAMERA = np.diag([1.0, -1.0, -1.0])
 TAG_CORNER_SIGNS = np.array([[-1, 1, 0], [1, 1, 0], [1, -1, 0], [-1, -1, 0]], dtype=float)
 
 
-def make_detector(family):
+# Small tags (cube tags about 20 px wide from the overhead camera): OpenCV 4.x misses most of them, the AprilTag
+# library (pupil-apriltags) finds them on an upscaled, sharpened image.
+SMALL_TAG_UPSCALE = 2
+PUPIL_TO_OPENCV_CORNERS = [1, 0, 3, 2]   # pupil-apriltags lists the same four corners in this other order (measured)
+
+
+def make_detector(family, small_tags=False):
+    if small_tags:
+        from pupil_apriltags import Detector
+        return Detector(families=family, quad_decimate=1.0, decode_sharpening=0.25)
     dictionary_id = getattr(cv2.aruco, f"DICT_APRILTAG_{family.removeprefix('tag')}")
     params = cv2.aruco.DetectorParameters()
     params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_APRILTAG
     return cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(dictionary_id), params)
 
 
-def detect_tags(detector, gray):
+def detect_tags(detector, gray, small_tags=False):
+    if small_tags:
+        big = cv2.resize(gray, None, fx=SMALL_TAG_UPSCALE, fy=SMALL_TAG_UPSCALE, interpolation=cv2.INTER_CUBIC)
+        sharp = cv2.addWeighted(big, 2.0, cv2.GaussianBlur(big, (0, 0), 2), -1.0, 0)   # unsharp mask
+        return {d.tag_id: d.corners[PUPIL_TO_OPENCV_CORNERS] / SMALL_TAG_UPSCALE for d in detector.detect(sharp)}
     corners, ids, _ = detector.detectMarkers(gray)
     if ids is None:
         return {}

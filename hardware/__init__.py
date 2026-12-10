@@ -78,7 +78,7 @@ def make_camera(backend=None, cfg=None, world=None):
         common.update({k: (str(real[k]) if k == "serial_number_or_name" else real[k])
                        for k in ("serial_number_or_name", "fps", "width", "height") if k in real})
         return RealSenseCamera(RealSenseCameraConfig(**common))
-    if backend in ("opencv", "realsense_uvc"):
+    if backend in ("opencv", "realsense_uvc", "overhead"):
         # realsense_uvc: the RealSense color stream opened as a plain webcam (UVC), without librealsense
         from lerobot.cameras.opencv import OpenCVCamera, OpenCVCameraConfig
         webcam = cfg[backend]
@@ -90,7 +90,7 @@ def make_camera(backend=None, cfg=None, world=None):
     if backend == "sim":
         from hardware.sim_realsense import SimRealSenseCamera, SimRealSenseCameraConfig
         return SimRealSenseCamera(SimRealSenseCameraConfig(**common), world or get_sim_world())
-    raise ValueError(f"unknown backend {backend!r}, use 'sim', 'real', 'opencv' or 'realsense_uvc'")
+    raise ValueError(f"unknown backend {backend!r}, use 'sim', 'real', 'opencv', 'realsense_uvc' or 'overhead'")
 
 
 def camera_intrinsics(camera, depth=False):

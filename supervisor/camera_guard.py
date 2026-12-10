@@ -10,7 +10,8 @@ the camera. How big the biggest hand looks (perception.hand_detector) stands in 
     no camera frame                     stop (the guard can't see)
 
 After a hand leaves the view the last decision holds for `clear_time`, so a hand that flickers in and out of the
-detection doesn't restart the arm. It only sees what is in front of the camera: a test of the arm's reaction, not a
+detection doesn't restart the arm. Once stopped, the stop holds until the size falls `hysteresis` below stop_size, so
+a hand whose size wavers around stop_size doesn't stop and restart the arm many times a second. It only sees what is in front of the camera: a test of the arm's reaction, not a
 replacement for the supervisor with the Quest hand tracking (supervisor/node.py).
 
 The camera runs at `width` x `height` (default 640 x 480 as in `python -m perception.hand_detector`, where the size
@@ -37,6 +38,7 @@ class CameraGuard(Node):
         self.slow_size = float(self.params.get("slow_size", 0.10))
         self.stop_size = float(self.params.get("stop_size", 0.20))
         self.clear_time = float(self.params.get("clear_time", 0.5))
+        self.hysteresis = float(self.params.get("hysteresis", 0.0))
         self.camera = make_hand_camera(self.params.get("width", CAMERA_WIDTH), self.params.get("height", CAMERA_HEIGHT),
                                        self.params.get("camera", "opencv"))
         self.camera.connect()
@@ -48,7 +50,8 @@ class CameraGuard(Node):
 
     def decide(self, size):
         """(speed_scale, zone) for the size of the biggest hand in view."""
-        if size >= self.stop_size:
+        stop_at = self.stop_size - self.hysteresis if self.zone == "stop" else self.stop_size
+        if size >= stop_at:
             return 0.0, "stop"
         if size >= self.slow_size:
             return (self.stop_size - size) / (self.stop_size - self.slow_size), "slow"

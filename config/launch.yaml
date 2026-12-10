@@ -117,6 +117,75 @@ profiles:
         params: {autostart: false, alpha: 0.5, speed: 0.15, nominal_bins: true}
       - node: interfaces.quest_bridge:QuestBridge
 
+  real_quest_overhead:   # real_quest with a plain USB webcam over the desk (camera.yaml overhead) instead of the
+                         # RealSense: it finds its pose from the plate QR codes at start, all three must be in view
+    nodes:
+      - node: perception.node:ObjectPublisher
+        params: {source: apriltag, camera: overhead, manifest: config/real_objects.json}
+      - node: supervisor.node:SafetySupervisor
+        params: {ssm: {active_hand: right}}
+      - node: controls.node:ArmController
+        params: {backend: real, gripper_speed: 300, gripper_settle: 0.25,
+                 safe_z: 0.06}   # travel at the approach height: 8 cm is out of reach at some cubes
+      - node: hardware.workspace:WorkspacePublisher
+      - node: estimation.node:HandStateEstimator
+      - node: task.node:TaskManager
+        params: {autostart: false, alpha: 0.5, speed: 0.15, nominal_bins: true, grasp_offset: -0.015,
+                 grasp_open: 40, grasp_shift: -0.015, lost_distance: 0, drop_z: 0.02,
+                 leave_after_release: true, place_timeout: 6.0, bin_half_size: 0.08, manifest: config/real_objects.json,
+                 home_first: true}
+                 # lost_distance 0: the overhead camera cannot judge a lifted cube; drop_z 0.02: set down on the flat
+                 # bin tag; grasp_shift -0.015: the cube between the jaws, not under the fixed jaw
+      - node: interfaces.quest_bridge:QuestBridge
+
+  real_supervised_sort:   # real_quest_overhead with alpha 1.0: the robot sorts every cube it can, with the real
+                          # safety supervisor in the loop (Quest bridge running, it waits for the headset). Without the
+                          # Quest the supervisor has no hand and stays in fallback: hands out of the work area
+    nodes:
+      - node: perception.node:ObjectPublisher
+        params: {source: apriltag, camera: overhead, manifest: config/real_objects.json}
+      - node: supervisor.node:SafetySupervisor
+        params: {ssm: {active_hand: right}}
+      - node: controls.node:ArmController
+        params: {backend: real, gripper_speed: 300, gripper_settle: 0.25,
+                 safe_z: 0.06}   # travel at the approach height: 8 cm is out of reach at some cubes
+      - node: hardware.workspace:WorkspacePublisher
+      - node: estimation.node:HandStateEstimator
+      - node: task.node:TaskManager
+        params: {autostart: false, alpha: 1.0, speed: 0.15, nominal_bins: true, grasp_offset: -0.015,
+                 grasp_open: 40, grasp_shift: -0.015, lost_distance: 0, drop_z: 0.02,
+                 leave_after_release: true, place_timeout: 6.0, bin_half_size: 0.08, manifest: config/real_objects.json,
+                 home_first: true}
+      - node: interfaces.quest_bridge:QuestBridge
+
+  real_overhead:   # the real SO-101 with the webcam over the desk and NO safety checks (pass-through supervisor), no
+                   # Quest, no task: for testing grasps with python -m controls.demo
+    nodes:
+      - node: perception.node:ObjectPublisher
+        params: {source: apriltag, camera: overhead, manifest: config/real_objects.json}
+      - node: supervisor.passthrough:PassThroughSupervisor
+      - node: controls.node:ArmController
+        params: {backend: real, gripper_speed: 300, gripper_settle: 0.25,
+                 safe_z: 0.06}   # travel at the approach height: 8 cm is out of reach at some cubes
+
+  real_overhead_task:   # real_overhead plus the task node: the robot sorts on its own, NO safety checks and no Quest.
+                        # Start with python -m tools.task_cmd start. For checking picking and placing only
+    nodes:
+      - node: perception.node:ObjectPublisher
+        params: {source: apriltag, camera: overhead, manifest: config/real_objects.json}
+      - node: supervisor.passthrough:PassThroughSupervisor
+      - node: controls.node:ArmController
+        params: {backend: real, gripper_speed: 300, gripper_settle: 0.25,
+                 safe_z: 0.06}   # travel at the approach height: 8 cm is out of reach at some cubes
+      - node: hardware.workspace:WorkspacePublisher
+      - node: task.node:TaskManager
+        params: {autostart: false, alpha: 1.0, speed: 0.15, nominal_bins: true, grasp_offset: -0.015,
+                 grasp_open: 40, grasp_shift: -0.015, lost_distance: 0, drop_z: 0.02,
+                 leave_after_release: true, place_timeout: 6.0, bin_half_size: 0.08, manifest: config/real_objects.json,
+                 home_first: true}
+                 # lost_distance 0: the overhead camera cannot judge a lifted cube; drop_z 0.02: set down on the flat
+                 # bin tag; grasp_shift -0.015: the cube between the jaws, not under the fixed jaw
+
   real_quest_nocubes:   # arm, supervisor and Quest hands only, no camera and no task: drive the arm with
                         # python -m controls.demo and check that your hand slows and stops it
     nodes:
@@ -144,6 +213,19 @@ profiles:
       - node: hardware.workspace:WorkspacePublisher
       - node: task.node:TaskManager
         params: {autostart: true, alpha: 1.0, speed: 0.25}
+
+  camera_guard_overhead:   # the camera guard on the overhead camera (index 0, 640x480; nothing else may use it),
+                           # in the conda env cobot-cam next to real_arm_camera. From above a hand looks about the
+                           # same size wherever it is on the table (Dec 9: 0.07-0.09 at the edge or turned sideways,
+                           # 0.10-0.12 among the cubes), and the arm hides a hand right under the gripper. So a hand
+                           # at the edge slows the arm (wide band from slow_size 0.06: 70 % speed at 0.07, 30 % at
+                           # 0.085), a hand among the cubes stops it (stop_size 0.095), and it stays stopped until the
+                           # hand is back at the edge (hysteresis: below 0.08) or out of view for clear_time 2 s
+    broker: false
+    nodes:
+      - node: supervisor.camera_guard:CameraGuard
+        params: {camera: opencv, slow_size: 0.06, stop_size: 0.095, hysteresis: 0.015, clear_time: 2.0, width: 640,
+                 height: 480}
 
   real_arm_camera:  # the real SO-101 controller with no supervisor in this launcher: the camera guard decides its speed
     nodes:

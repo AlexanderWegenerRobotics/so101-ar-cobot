@@ -29,7 +29,7 @@ def build_registry(manifest):
     return registry
 
 
-LIFTED = 0.04   # m, a tag this far above its resting height is taken as lifted
+LIFTED = 0.04   # m, a tag this far above its resting height is taken as lifted (camera.yaml lifted_above overrides)
 
 
 def point_at_height(origin, point, height):
@@ -40,11 +40,15 @@ def point_at_height(origin, point, height):
 class AprilTagTracker:
     source = "apriltag"
 
-    def __init__(self, camera, T_base_camera, registry, family):
+    def __init__(self, camera, T_base_camera, registry, family, correction=None, small_tags=False, lifted_above=LIFTED):
         self.camera = camera
+        # camera (x, y) -> where the arm reaches, 2x3 (camera.yaml arm_correction, from tools/calibrate_pick.py)
+        self.correction = np.asarray(correction, float) if correction is not None else None
         self.T_base_camera = T_base_camera
         self.registry = registry
-        self.detector = make_detector(family)
+        self.small_tags = small_tags   # camera.yaml small_tags: tags only about 20 px wide in this camera's image
+        self.lifted_above = lifted_above   # small tags: their distance estimate is a few cm off, so a higher margin
+        self.detector = make_detector(family, small_tags)
         i = camera_intrinsics(camera)
         self.K = np.array([[i["fx"], 0, i["cx"]], [0, i["fy"], i["cy"]], [0, 0, 1]])
         self.dist = np.array(i["coeffs"])
@@ -71,7 +75,7 @@ class AprilTagTracker:
             return
         gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
         stamp = time.time()
-        for tag_id, corners in detect_tags(self.detector, gray).items():
+        for tag_id, corners in detect_tags(self.detector, gray, self.small_tags).items():
             spec = self.registry.get(tag_id)
             if spec is None:
                 continue
@@ -86,13 +90,21 @@ class AprilTagTracker:
         tag_in_base = self.T_base_camera * tag_in_camera
         yaw = tag_in_base.yaw()
         quat = [np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)]
-        if tag_in_base.pos[2] > spec.tag_height + LIFTED:
+        if tag_in_base.pos[2] > spec.tag_height + self.lifted_above:
             # lifted (in the gripper or a hand): the ray to the table plane would put it far behind its real place,
             # so take the tag's own distance estimate, less exact but right in height
             x, y, z = tag_in_base.pos
+            x, y = self._to_arm(x, y)
             return Pose([x, y, z - (spec.tag_height - spec.center_height)], quat)
         x, y, _ = point_at_height(self.T_base_camera.pos, tag_in_base.pos, spec.tag_height)
+        x, y = self._to_arm(x, y)
         return Pose([x, y, spec.center_height], quat)
+
+    def _to_arm(self, x, y):
+        if self.correction is None:
+            return x, y
+        x, y = self.correction @ [x, y, 1.0]
+        return float(x), float(y)
 
 
 def sim_check():
@@ -112,12 +124,35 @@ def sim_check():
     print(f"{len(detected)} of {len(truth)} objects detected")
 
 
+def live_check(backend):
+    from perception import load_perception_config, make_apriltag_tracker
+
+    tracker = make_apriltag_tracker(load_perception_config(), backend)
+    print(f"camera at {np.round(tracker.camera_pose().pos, 3).tolist()} m in the base frame, Ctrl+C to stop")
+    try:
+        while True:
+            start = time.time()
+            seen = [obj for _, obj in sorted(tracker.get_objects().items()) if obj.stamp >= start]
+            print(f"--- {time.strftime('%H:%M:%S')}  {len(seen)} tags")
+            for obj in seen:
+                print(f"tag {obj.tag_id:3d} {obj.name:10s} at x {obj.pose.pos[0]:.3f}  y {obj.pose.pos[1]:.3f}"
+                      f"  z {obj.pose.pos[2]:.3f}")
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        tracker.close()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--sim", action="store_true")
+    parser.add_argument("--camera", help="live check with this camera from config/camera.yaml, e.g. overhead")
     args = parser.parse_args()
     if args.sim:
         sim_check()
+    elif args.camera:
+        live_check(args.camera)
 
 
 if __name__ == "__main__":
